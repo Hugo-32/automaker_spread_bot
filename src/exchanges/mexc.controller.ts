@@ -7,6 +7,7 @@ export class MexcController {
 
   @Get('mexcTickers')
   async mexcTickers() {
-    return await this.mexc.getConfigFilteredByFutures();
+    const mexcData = await this.mexc.getConfigFilteredByFutures();
+    return this.mexc.groupByNetworks(mexcData); 
   }
 }
