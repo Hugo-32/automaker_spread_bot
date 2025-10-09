@@ -36,16 +36,15 @@ export class DexScreenerService {
       console.log(data.length)
     
       if (status !== 200) {
-        return { tokens: [] };
+        return [];
       }
 
-    return  { tokens: data };
+    return data ;
     } catch (error) {
-      return { tokens: [] };
+      return  [] ;
     }
   }
 
-  // Получение данных DexScreener для всех сетей
   async getAllDexData(groupedByNetworks: Record<string, any[]>): Promise<Record<string, any>> {
     const result: Record<string, any> = {};
     
@@ -62,7 +61,6 @@ export class DexScreenerService {
         continue;
       }
 
-      // Собираем все контракты для этой сети
       const contracts = tokens
         .map(t => t.contract)
         .filter(contract => contract && contract.trim() !== '');
@@ -75,29 +73,40 @@ export class DexScreenerService {
       this.logger.log(`Requesting DexScreener data for ${networkKey} (${contracts.length} contracts)`);
       
       try {
-        const dexData = await this.getTokenDexInfo(chainId, contracts);
-    
-        // Объединяем данные MEXC с данными DexScreener
+        let dexData: any[] = [];
+        for (let i = 0; i < contracts.length; i += 30) {
+          const sliceContracts = contracts.slice(i, i + 30);
+          if (sliceContracts.length === 0) continue;
+          const tmp = await this.getTokenDexInfo(chainId, sliceContracts);
+          dexData.push(...tmp); 
+        }
+        dexData.filter(e => {
+          const n = Number(e?.priceUsd);
+          return Number.isFinite(n) && n > 0;
+        })
         const combinedTokens = tokens.map(mexcToken => {
-        // Ищем соответствующий токен в DexScreener по контракту
-        const dexToken = dexData.tokens?.find((dex: any) => 
-          dex.baseToken?.address?.toLowerCase() === mexcToken.contract?.toLowerCase()
-        );
-        
-        return {
-          // Данные из MEXC
-          futurePrice: mexcToken.futurePrice.toString(),
-          ts: mexcToken.ts.toString(),
-          // Данные из DexScreener 
-          dexId: dexToken?.dexId || null,
-          symbol: dexToken?.symbol || mexcToken.coin,
-          priceUsd: dexToken?.priceUsd || '0'
-        };
-      });
+          const lc = (s: string | undefined) => (s ? s.toLowerCase() : s);
 
-      result[networkKey] = combinedTokens;
+        const dexToken = dexData.find((t: any) =>
+          lc(t?.baseToken?.address) === lc(mexcToken.contract)
+        );
+        if (!dexToken) return null;
+
+        const n = Number(dexToken.priceUsd);
+        if (!Number.isFinite(n) || n <= 0) return null;
+      return {
+        futurePrice: String(mexcToken.futurePrice),
+        ts: String(mexcToken.ts),
+        dexId: dexToken?.dexId || null,
+        symbol: dexToken?.baseToken?.symbol ?? dexToken?.quoteToken?.symbol ?? mexcToken.coin,
+        priceUsd: dexToken?.priceUsd,
+      };
+})
+.filter(Boolean);
+
+result[networkKey] = combinedTokens;
         
-        this.logger.log(`Found ${dexData.tokens?.length || 0} tokens for ${networkKey}`);
+        this.logger.log(`Found ${dexData.length || 0} tokens for ${networkKey}`);
       } catch (error) {
         this.logger.error(`Failed to get DexScreener data for ${networkKey}: ${String(error)}`);
         result[networkKey] = {

@@ -8,7 +8,6 @@ export class DexScreenerController {
 
   @Get('dexscreenerTickers')
   async dexscreenerTickers() {
-    //return await this.dexscreener.getTokenDexInfo('tron', 'TSSMHYeV2uE9qYH95DqyoCuNCzEL1NvU3S');
     const mexcData = await this.mexc.getConfigFilteredByFutures();
     const sortedTokens = this.mexc.groupByNetworks(mexcData);
     return this.dexscreener.getAllDexData(sortedTokens);
