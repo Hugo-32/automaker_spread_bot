@@ -1,10 +1,13 @@
 import { Controller, Get } from '@nestjs/common';
+import { MexcService } from '../exchanges/mexc.service';
 import { DexScreenerService } from './dexscreener.service';
-import { MexcService } from 'src/exchanges/mexc.service';
 
 @Controller('dexscreener')
 export class DexScreenerController {
-  constructor(private readonly dexscreener: DexScreenerService, private readonly mexc: MexcService) {}
+  constructor(
+    private readonly dexscreener: DexScreenerService,
+    private readonly mexc: MexcService,
+  ) {}
 
   @Get('dexscreenerTickers')
   async dexscreenerTickers() {
