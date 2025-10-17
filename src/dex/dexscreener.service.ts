@@ -13,6 +13,11 @@ interface SentSpread {
   spread: number;
   timestamp: number;
   sentMessages: number; // счетчик отправленных сообщений
+  messageId?: number;
+  lastMessageId?: number;
+  closed?: boolean;
+  originalText?: string;
+  messages?: Array<{ id: number; text: string, ts: number }>;
 }
 
 @Injectable()
@@ -27,6 +32,7 @@ export class DexScreenerService implements OnModuleInit {
   private readonly SPREAD_CHANGE_THRESHOLD = 5; // 5% изменение для повторной отправки
   private readonly MAX_MESSAGES_PER_TOKEN = 3; // максимум сообщений на один токен
   private readonly CLEANUP_INTERVAL = 60 * 60 * 1000; // очистка каждые 60 минут
+  private readonly END_SPREAD_THRESHOLD = 0.8; // значение, при котором спред сравнялся
 
   constructor(
     private readonly telegramService: TelegramService,
@@ -113,8 +119,12 @@ export class DexScreenerService implements OnModuleInit {
     const previousSpread = this.sentSpreads.get(key);
     const now = Date.now();
 
+    if (previousSpread?.closed) {
+      this.sentSpreads.delete(key);
+    }
+
     // Если это новый спред - отправляем
-    if (!previousSpread) {
+    if (!previousSpread || previousSpread.closed) {
       this.sentSpreads.set(key, {
         symbol: spread.symbol,
         contract: spread.contract,
@@ -153,12 +163,88 @@ export class DexScreenerService implements OnModuleInit {
     return false;
   }
 
+  private async replyOnSpreadEnd(
+    data: Record<string, any[]>,
+  ): Promise<void> {
+    // Индекс текущих токенов по ключу `${contract}_${network}`
+    const currentByKey = new Map<string, any>();
+    for (const [network, tokens] of Object.entries(data)) {
+      for (const t of tokens) {
+        const key = `${t.contract}_${network.toUpperCase()}`;
+        currentByKey.set(key, t);
+      }
+    }
+  
+    let replies = 0;
+  
+    for (const [key, sent] of this.sentSpreads.entries()) {
+      if (sent.closed) continue;
+      if (!sent.messageId) continue;
+  
+      const current = currentByKey.get(key);
+      if (!current) continue;
+  
+      const absSpread = Math.abs(current.spread);
+
+      const symbol = current.symbol ?? sent.symbol;
+      const slug = networkMapping.get(String(current.network).toLowerCase()) ?? String(current.network).toLowerCase();
+      const mexcUrl = `https://futures.mexc.com/exchange/${symbol}_USDT`;
+      const dexUrl  = `https://dexscreener.com/${slug}/${current.contract}`;
+
+      if (absSpread <= this.END_SPREAD_THRESHOLD) {
+        const symbol = current.symbol ?? sent.symbol;
+
+        const msg =
+  `⚖️ <code>${symbol}</code> prices have leveled off to ${absSpread.toFixed(2)}%\n\n` +
+  `<b> <a href="${mexcUrl}">MEXC</a>:</b> $${Number(current.futurePriceNum).toFixed(4)} | ` +
+  `<b><a href="${dexUrl}">Dexscreener</a>:</b> $${Number(current.spotPrice).toFixed(4)}\n\n` +
+  `<b>Links:</b> <a href="https://t.me/dca_track">DCA Tracker</a> | <a href="https://t.me/automaker_main">Channel</a>`
+      
+        const replyTargetId = sent.lastMessageId ?? sent.messageId;
+        const replyId = await this.telegramService.sendReply(msg, replyTargetId);
+        if (replyId !== null) {
+          // строим ссылку на реплай и "давность"
+          const link = this.telegramService.getMessageLink(replyId);
+
+          const msgs = sent.messages ?? [];
+          for (const m of msgs) {
+            const ageSec = Math.max(1, Math.floor((Date.now() - m.ts) / 1000));
+            const age =
+              ageSec < 60 ? `${ageSec}s` :
+              ageSec < 3600 ? `${Math.floor(ageSec/60)}m ${ageSec % 60}s` :
+              `${Math.floor(ageSec / 3600)}h ${Math.floor((ageSec % 3600) / 60)}m`;
+          
+            const addition = `<blockquote><a href="${link}">Arbitrage</a> with ${symbol} ended ${age}</blockquote>\n\n`;
+            const newText = m.text.includes(link) ? m.text : (addition + m.text);
+            await this.telegramService.editMessageText(m.id, newText);
+            m.text = newText;
+          }
+
+          this.sentSpreads.set(key, {
+            ...sent,
+            closed: true,
+            timestamp: Date.now(),
+            messages: msgs,
+          });
+          replies++;
+        }
+      }
+    }
+  
+    if (replies > 0) {
+      this.logger.log(`Отправлено ${replies} ответных сообщений о схлопывании спреда`);
+    }
+  }
+
   // Обновите метод analyzeAndNotifySpreads
   private async analyzeAndNotifySpreads(
     data: Record<string, any[]>,
   ): Promise<void> {
     const significantSpreads: Spread[] = [];
     const SPREAD_THRESHOLD = 7;
+
+    this.logger.log(`Analyzing spreads with threshold >= ${SPREAD_THRESHOLD}%`);
+
 
     // Собираем все значимые спреды
     for (const [network, tokens] of Object.entries(data)) {
@@ -172,10 +258,15 @@ export class DexScreenerService implements OnModuleInit {
             spread: token.spread,
             dexId: token.dexId,
             contract: token.contract,
+            volume: token.volume,
+            liquidity: token.liquidity,
+            marketCap: token.marketCap,
           });
         }
       }
     }
+
+    this.logger.log(`Significant spreads found: ${significantSpreads.length}`);
 
     if (significantSpreads.length > 0) {
       significantSpreads.sort(
@@ -187,17 +278,53 @@ export class DexScreenerService implements OnModuleInit {
         this.shouldSendSpread(spread)
       );
 
-      if (spreadsToSend.length > 0) {
-        const messages = spreadsToSend.map((spread) =>
-          this.formatSpreadMessage(spread),
-        );
+      this.logger.log(`To send (new/changed): ${spreadsToSend.length}`);
 
-        await this.telegramService.sendMultipleMessages(messages);
+      if (spreadsToSend.length > 0) {
+        // Отправляем по одному, сохраняем message_id
+        this.logger.log(`Sending ${spreadsToSend.length} messages to Telegram...`);
+        for (const spread of spreadsToSend) {
+          const message = this.formatSpreadMessage(spread);
+        
+          const key = `${spread.contract}_${spread.network}`;
+          const prev = this.sentSpreads.get(key);
+        
+          // если уже есть предыдущее сообщение, реплаим на него
+          const replyTargetId = prev?.lastMessageId ?? prev?.messageId;
+          let replyId: number | null;
+          if (replyTargetId) {
+            replyId = await this.telegramService.sendReply(message, replyTargetId);
+          } else {
+            replyId = await this.telegramService.sendMessageGetId(message);
+          }
+        
+          const now = Date.now();
+
+          // копим все отправленные сообщения по монете
+          const msgs = prev?.messages ?? [];
+          if (replyId) msgs.push({ id: replyId, text: message, ts: now});
+
+          this.sentSpreads.set(key, {
+            ...prev,
+            symbol: spread.symbol,
+            contract: spread.contract,
+            spread: spread.spread,
+            timestamp: now,
+            sentMessages: prev?.sentMessages ?? 1,
+            messageId: prev?.messageId ?? (replyId ?? undefined), // корневой, если ещё не был
+            lastMessageId: replyId ?? prev?.lastMessageId,        // всегда последнее
+            closed: false,
+            originalText: prev?.originalText ?? message,
+            messages: msgs,
+          });
+        
+          this.logger.debug(`Sent ${prev ? 'reply' : 'root'} for ${spread.symbol}: msgId=${replyId}, replyTo=${replyTargetId ?? 'none'}`);
+        }        
 
         this.logger.log(
           `Отправлено ${spreadsToSend.length} уведомлений (из ${significantSpreads.length} найденных) с spread >${SPREAD_THRESHOLD}%`,
         );
-
+        
         // Логируем статистику
         this.logSentSpreadsStats();
       } else {
@@ -206,7 +333,11 @@ export class DexScreenerService implements OnModuleInit {
     } else {
       this.logger.log(`Не найдено токенов с spread >${SPREAD_THRESHOLD}%`);
     }
-  }
+    
+    // Проверяем схлопывание спредов и отправляем реплай
+    this.logger.debug(`Checking spread leveling with threshold <= ${this.END_SPREAD_THRESHOLD}%`);
+    await this.replyOnSpreadEnd(data);
+}
 
   // Метод для логирования статистики
   private logSentSpreadsStats() {
@@ -254,20 +385,79 @@ export class DexScreenerService implements OnModuleInit {
   private formatSpreadMessage(spread: Spread): string {
     const absoluteSpread = Math.abs(spread.spread);
     const direction = spread.spread < 0 ? 'Long' : 'Short';
-    const emoji = absoluteSpread > 10 ? ' 👍' : '';
+    const emoji = absoluteSpread > 10 ? ' 🔥' : '';
 
     const slug = networkMapping.get(spread.network.toLowerCase()) ?? spread.network.toLowerCase();
 
     const mexcUrl = `https://futures.mexc.com/exchange/${spread.symbol}_USDT`;
     const dexUrl = `https://dexscreener.com/${slug}/${spread.contract}`;
+    const swapUrl = this.getSwapUrl(spread.network, spread.dexId, spread.contract);
 
-    let message = `${spread.symbol} | ${absoluteSpread.toFixed(2)}% | ${direction}${emoji}\n\n`;
-    message += `Price <a href="${mexcUrl}">MEXC</a>: ${spread.futurePrice}\n`;
-    message += `Price <a href="${dexUrl}">Dexscreener</a>: ${spread.spotPrice}\n\n`;
-    message += `CA: ${spread.contract}\n`;
-    message += `Chain: ${spread.network.toLowerCase()}`;
+    const vol = (spread as any).volume ?? {};
+    const v24 = Number(vol.h24 ?? 0);
+    const v6  = Number(vol.h6  ?? 0);
+    const v1  = Number(vol.h1  ?? 0);
+    const v5m = Number(vol.m5  ?? 0);
+
+    let message = `<code>${spread.symbol}</code> | ${absoluteSpread.toFixed(2)}% | ${direction}${emoji}\n\n`;
+    message += `<b>Price <a href="${mexcUrl}">MEXC</a>:</b> $${spread.futurePrice}\n`;
+    message += `<b>Price <a href="${dexUrl}">Dexscreener</a>:</b> $${spread.spotPrice}\n\n`;
+    message += `<b>CA:</b> <code>${spread.contract}</code>\n`;
+    message += `<b>Chain:</b> <code>${spread.network.toLowerCase()}</code>\n`;
+    if (swapUrl) message += `<b>Swap:</b> <a href="${swapUrl}">${spread.dexId}</a>\n\n`;
+
+    const volParts: string[] = [];
+    if (v5m > 0) volParts.push(`5m - $${v5m.toLocaleString('en-US')}`);
+    if (v1  > 0) volParts.push(`1h - $${v1.toLocaleString('en-US')}`);
+    if (v6  > 0) volParts.push(`6h - $${v6.toLocaleString('en-US')}`);
+    if (v24 > 0) volParts.push(`24h - $${v24.toLocaleString('en-US')}`);
+
+    const lines: string[] = [];
+    if (volParts.length) lines.push(`<b>DEX Vol: </b>${volParts.join(' | ')}`);
+    lines.push(`<b>DEX Liq: </b>$${Number(spread.liquidity).toLocaleString('en-US')}`);
+    lines.push(`<b>DEX MCap: </b>$${Number(spread.marketCap).toLocaleString('en-US')}`);
+    
+    message += `<blockquote>${lines.join('\n')}</blockquote>\n\n`;
+
+    message += `<b>Links:</b> <a href="https://t.me/dca_track">DCA Tracker</a> | <a href="https://t.me/automaker_main">Channel</a>`
 
     return message;
+  }
+
+  private getSwapUrl(network: string, dexId?: string, contract?: string): string {
+    if (!contract) return '';
+    const net = String(network).toLowerCase();
+    const chainSlug = {
+      eth: 'ethereum',
+      arb: 'arbitrum',
+      base: 'base',
+      matic: 'polygon',
+      bsc: 'bsc',
+    }[net] ?? net;
+
+    // Uniswap v2/v3 на основных EVM сетях
+    if (dexId && /uniswap/i.test(dexId)) {
+      return `https://app.uniswap.org/swap?outputCurrency=${contract}&chain=${chainSlug}`;
+    }
+
+    // PancakeSwap (BSC)
+    if (dexId && /pancake|pcs/i.test(dexId)) {
+      return `https://pancakeswap.finance/swap?outputCurrency=${contract}`;
+    }
+
+    // QuickSwap (Polygon)
+    if (dexId && /quickswap/i.test(dexId)) {
+      return `https://quickswap.exchange/#/swap?outputCurrency=${contract}`;
+    }
+
+    // Sushi (универсально, при необходимости)
+    if (dexId && /sushi/i.test(dexId)) {
+      return `https://www.sushi.com/swap?outputCurrency=${contract}`;
+    }
+
+    // Fallback — страница пары на Dexscreener
+    const slug = networkMapping.get(net) ?? net;
+    return `https://dexscreener.com/${slug}/${contract}`;
   }
 
   async getTokenDexInfo(
@@ -411,6 +601,9 @@ export class DexScreenerService implements OnModuleInit {
           spread: spread,
           network: network,
           contract: mexcToken.contract,
+          volume: dexToken?.volume,
+          liquidity: dexToken?.liquidity?.usd,
+          marketCap: dexToken?.marketCap,
         };
       })
       .filter(Boolean);

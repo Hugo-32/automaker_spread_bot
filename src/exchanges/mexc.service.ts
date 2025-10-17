@@ -40,7 +40,7 @@ export class MexcService {
     const now = Date.now();
     const { data } = await axios.get(this.futuresUrl, { timeout: 5000 });
 
-    console.log('getAllTickers', data);
+    //console.log('getAllTickers', data);
 
     const arr = Array.isArray(data?.data) ? data.data : [];
     const out: Record<string, { price: number; ts: number }> = {};
@@ -70,7 +70,7 @@ export class MexcService {
       validateStatus: () => true,
     });
 
-    console.log('getAllConfig', data);
+    //console.log('getAllConfig', data);
 
     return data;
   }
@@ -99,21 +99,22 @@ export class MexcService {
           ? item.networkList
           : [];
 
-        const filteredNetworks = networks.filter((n: any) => {
-          const hasContract =
-            typeof n?.contract === 'string' && n.contract.trim() !== '';
-          const isTargetNetwork = targetNetworks.has(n?.netWork?.toLowerCase());
-          return hasContract && isTargetNetwork;
-        });
-
-        if (filteredNetworks.length === 0) return null;
-
-        return {
-          ...item,
-          networkList: filteredNetworks,
-          futurePrice: t.price,
-          ts: t.ts,
-        };
+          const filteredNetworks = networks.filter((n: any) => {
+            const hasContract =
+              typeof n?.contract === 'string' && n.contract.trim() !== '';
+            const key = String(n?.netWork ?? n?.network ?? '').toLowerCase();
+            const isTargetNetwork = targetNetworks.has(key);
+            return hasContract && isTargetNetwork;
+          });
+      
+          if (filteredNetworks.length === 0) return null;
+      
+          return {
+            ...item,
+            networkList: filteredNetworks,
+            futurePrice: t.price,
+            ts: t.ts,
+          };
       })
       .filter(Boolean) as any[];
 
@@ -122,13 +123,13 @@ export class MexcService {
 
   groupByNetworks(mexcResult: any[]): Record<string, any[]> {
     const result: Record<string, any[]> = {};
+    let pushed = 0;
 
     for (const coin of mexcResult) {
       if (!Array.isArray(coin?.networkList)) continue;
 
       for (const network of coin.networkList) {
-        const networkKey = network?.netWork?.toLowerCase();
-
+        const networkKey = String(network?.netWork ?? network?.network ?? '').toLowerCase();
         if (!networkKey) continue;
 
         if (!result[networkKey]) {
@@ -139,7 +140,7 @@ export class MexcService {
           coin: coin.coin,
           name: coin.name,
           contract: network.contract,
-          network: network.network,
+          network: networkKey,
           futurePrice: coin.futurePrice,
           ts: coin.ts,
           depositEnable: network.depositEnable,
@@ -148,9 +149,11 @@ export class MexcService {
           withdrawMin: network.withdrawMin,
           withdrawMax: network.withdrawMax,
         });
+        pushed++;
       }
     }
 
+    //console.log('groupByNetworks', { networks: Object.keys(result), items: pushed });
     return result;
   }
 }

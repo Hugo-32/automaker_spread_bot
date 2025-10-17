@@ -15,4 +15,7 @@ export type Spread = {
   spread: number;
   dexId?: string;
   contract?: string;
+  volume?: any;
+  liquidity?: number;
+  marketCap?: number;
 };
