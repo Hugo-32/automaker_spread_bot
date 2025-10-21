@@ -8,9 +8,11 @@ import { TelegramService } from './telegram/telegram.service'; // добавьт
 import { config } from 'process';
 import { DexScreenerController } from './dex/dexsreener.controller';
 import { DexScreenerService } from './dex/dexscreener.service';
+import { RealtimeModule } from './realtime/realtime.module';
+import { PositionModule } from './position/position.module';
 
 @Module({
-  imports: [ConfigModule.forRoot()],
+  imports: [ConfigModule.forRoot(),RealtimeModule,PositionModule],
   controllers: [AppController, MexcController, DexScreenerController],
   providers: [AppService, MexcService, DexScreenerService,TelegramService],
 })

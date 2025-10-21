@@ -4,6 +4,7 @@ import { networkMapping } from '../market-data/constants';
 import { Spread } from '../market-data/types';
 import { TelegramService } from '../telegram/telegram.service';
 import { MexcService } from '../exchanges/mexc.service';
+import { RealtimeService } from '../realtime/realtime.service';
 
 const exceptions = ["TRUMP","X"];
 
@@ -37,6 +38,7 @@ export class DexScreenerService implements OnModuleInit {
   constructor(
     private readonly telegramService: TelegramService,
     private readonly mexcService: MexcService,
+    private readonly realtime: RealtimeService,
   ) {}
 
   onModuleInit() {
@@ -80,6 +82,22 @@ export class DexScreenerService implements OnModuleInit {
     if (cleanedCount > 0) {
       this.logger.log(`Очищено ${cleanedCount} старых записей о спредах`);
     }
+  }
+  private publishSpreadWS(spread: Spread) {
+    this.realtime.publishSpread({
+      event: 'SPREAD_ALERT',
+      symbol: spread.symbol,
+      contract: spread.contract,
+      network: spread.network,
+      spread: spread.spread,
+      direction: spread.spread < 0 ? 'LONG' : 'SHORT',
+      futurePrice: Number(spread.futurePrice),
+      spotPrice: Number(spread.spotPrice),
+      volume: (spread as any).volume,
+      liquidity: Number(spread.liquidity),
+      dexId: spread.dexId,
+      mexcTicker: `${spread.symbol}_USDT`,
+    });
   }
 
   private stopIntervalProcessing() {
@@ -226,6 +244,17 @@ export class DexScreenerService implements OnModuleInit {
             timestamp: Date.now(),
             messages: msgs,
           });
+
+            this.realtime.publishSpread({
+            event: 'SPREAD_CLOSED',
+            symbol,
+            contract: current.contract,
+            network: String(current.network).toLowerCase(),
+            spread: absSpread,
+            direction: current.spread < 0 ? 'LONG' : 'SHORT',
+            futurePrice: Number(current.futurePriceNum),
+           spotPrice: Number(current.spotPrice),
+          });
           replies++;
         }
       }
@@ -241,7 +270,7 @@ export class DexScreenerService implements OnModuleInit {
     data: Record<string, any[]>,
   ): Promise<void> {
     const significantSpreads: Spread[] = [];
-    const SPREAD_THRESHOLD = 7;
+    const SPREAD_THRESHOLD = 4;
 
     this.logger.log(`Analyzing spreads with threshold >= ${SPREAD_THRESHOLD}%`);
 
@@ -288,7 +317,7 @@ export class DexScreenerService implements OnModuleInit {
         
           const key = `${spread.contract}_${spread.network}`;
           const prev = this.sentSpreads.get(key);
-        
+          this.publishSpreadWS(spread);
           // если уже есть предыдущее сообщение, реплаим на него
           const replyTargetId = prev?.lastMessageId ?? prev?.messageId;
           let replyId: number | null;
@@ -334,7 +363,7 @@ export class DexScreenerService implements OnModuleInit {
       this.logger.log(`Не найдено токенов с spread >${SPREAD_THRESHOLD}%`);
     }
     
-    // Проверяем схлопывание спредов и отправляем реплай
+        // Проверяем схлопывание спредов и отправляем реплай
     this.logger.debug(`Checking spread leveling with threshold <= ${this.END_SPREAD_THRESHOLD}%`);
     await this.replyOnSpreadEnd(data);
 }
