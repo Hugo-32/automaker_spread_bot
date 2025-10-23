@@ -8,10 +8,9 @@ export class PositionWsConsumer implements OnModuleInit {
   private socket: Socket;
 
   onModuleInit() {
-    // локально к этому же приложению (порт = порт вашего Nest HTTP, по умолчанию 3000)
+
     this.socket = io('http://localhost:3000/signals', {
       transports: ['websocket'],
-      // без аутентификации, локально
       query: { /* можно ограничить поток: network: 'eth', symbol: 'ABC' */ }
     });
 
@@ -19,7 +18,6 @@ export class PositionWsConsumer implements OnModuleInit {
     this.socket.on('disconnect', (reason) => this.logger.warn(`WS disconnected: ${reason}`));
 
     this.socket.on('spread', (payload: SpreadEventPayload) => {
-      // Здесь ваша логика открытия позиций
       this.handleSpread(payload).catch(err => this.logger.error(err));
     });
   }
@@ -28,7 +26,14 @@ export class PositionWsConsumer implements OnModuleInit {
     this.logger.log(`[${payload.event}] ${payload.symbol} ${payload.direction} spread=${payload.spread.toFixed(2)}%`);
 
     // Примеры базовых фильтров/правил:
-    if (payload.event !== 'SPREAD_ALERT') return;
+    if (payload.event === 'SPREAD_ALERT') {
+
+    }
+    if (payload.event === 'SPREAD_CLOSED')
+    {
+
+    }
+    return
 
     // TODO: идемпотентность (проверить payload.id в БД)
     // TODO: риск-чеки (ликвидность/объём, лимиты)

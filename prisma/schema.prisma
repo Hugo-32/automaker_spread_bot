@@ -1,0 +1,30 @@
+// prisma/schema.prisma
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = "postgresql://postgres:Aa6081972@@localhost:5432/eqflorer?schema=public"
+}
+
+model User {
+  id                Int      @id @default(autoincrement())
+  tg_id             String   @unique
+  active            Boolean  @default(true)
+  webkey            String
+  proxy             String?
+  leverage          Int
+  min_spread        Float
+  max_spread        Float?
+  value_in_position Float
+  mcap              Float
+  liquidity         Float
+  vol_5m            Float?
+  vol_1h            Float?
+  vol_24h           Float?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@map("users")
+}

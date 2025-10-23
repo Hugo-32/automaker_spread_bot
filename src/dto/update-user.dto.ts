@@ -1,0 +1,64 @@
+// src/dto/update-user.dto.ts
+import { PartialType } from '@nestjs/mapped-types';
+import { CreateUserDto } from './create-user.dto';
+import { IsOptional, IsNumber, Min, Max, IsBoolean } from 'class-validator';
+
+export class UpdateUserDto extends PartialType(CreateUserDto) {
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(100)
+  leverage?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  active:boolean;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  min_spread?: number;
+
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  max_spread?: number;
+
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  value_in_position?: number;
+
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  mcap?: number;
+
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  liquidity?: number;
+
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  vol_5m?: number;
+
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  vol_1h?: number;
+
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  vol_24h?: number;
+}
