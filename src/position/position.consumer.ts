@@ -37,6 +37,7 @@ export class PositionWsConsumer implements OnModuleInit {
       });
 
       for (const user of activeUsers) {
+        console.log('user', user);
         await this.processUserSpread(user, payload);
       }
     } catch (error) {
@@ -51,6 +52,7 @@ export class PositionWsConsumer implements OnModuleInit {
 
     try {
       if (payload.event === 'SPREAD_ALERT') {
+        console.log('payload', payload);
         await this.openPositionForUser(user, payload);
       } else if (payload.event === 'SPREAD_CLOSED') {
         await this.closePositionForUser(user, payload);
@@ -62,6 +64,7 @@ export class PositionWsConsumer implements OnModuleInit {
 
   private checkUserFilters(user: any, payload: SpreadEventPayload): boolean {
     if (payload.spread < user.min_spread) {
+      console.log('min_spread', user.min_spread);
       return false;
     }
 
