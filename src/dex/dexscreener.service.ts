@@ -6,7 +6,7 @@ import { TelegramService } from '../telegram/telegram.service';
 import { MexcService } from '../exchanges/mexc.service';
 import { RealtimeService } from '../realtime/realtime.service';
 
-const exceptions = ["TRUMP","X"];
+const exceptions = ["TRUMP","X","GAS"];
 
 interface SentSpread {
   symbol: string;

@@ -7,6 +7,6 @@ export default defineConfig({
   },
   engine: "classic",
   datasource: {
-    url: "postgresql://postgres:Aa6081972@@localhost:5432/eqflorer?schema=public",
+    url: "postgresql://postgres:admin@localhost:5432/eqflorer?schema=public",
   },
 });

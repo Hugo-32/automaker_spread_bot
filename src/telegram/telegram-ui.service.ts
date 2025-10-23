@@ -1,17 +1,19 @@
 // src/telegram/telegram-ui.service.ts
 import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Telegraf, Markup, Context } from 'telegraf';
+import { Telegraf, Markup, Context, session } from 'telegraf';
 import { Update } from 'telegraf/types';
 import { UsersService } from '../users/users.service';
 import { UpdateUserDto } from '../dto/update-user.dto';
 
-// Расширяем контекст для корректной типизации
+
+interface MySession {
+  action?: string;
+  tempData?: any;
+}
+
 interface MyContext<U extends Update = Update> extends Context<U> {
-  session: {
-    action?: string;
-    tempData?: any;
-  };
+  session: MySession;
 }
 
 @Injectable()
@@ -43,12 +45,7 @@ export class TelegramUIService implements OnModuleInit {
   }
 
   private setupSession() {
-    this.bot.use(async (ctx, next) => {
-      if (!ctx.session) {
-        ctx.session = {};
-      }
-      await next();
-    });
+    this.bot.use(session({ defaultSession: (): MySession => ({}) }));
   }
 
   private setupHandlers() {
@@ -118,41 +115,57 @@ export class TelegramUIService implements OnModuleInit {
   async handleViewProfile(ctx: MyContext) {
     const tgId = ctx.from?.id.toString();
     
+    this.logger.log(`handleViewProfile called. ctx.from:`, ctx.from);
+    this.logger.log(`tgId extracted:`, tgId);
+  
     if (!tgId) {
       await ctx.reply('❌ Не удалось определить ваш Telegram ID');
       return;
     }
-    
+  
     try {
+      this.logger.log(`Searching for user with tgId: ${tgId}`);
       const user = await this.usersService.findByTgId(tgId);
-      
+      this.logger.log(`User found: ${user ? 'yes' : 'no'}`);
+  
+      if (!user) {
+        await ctx.reply('❌ Профиль не найден. Пожалуйста, зарегистрируйтесь через веб-интерфейс или обратитесь к администратору.');
+        return;
+      }
+  
+      // Функция для экранирования Markdown символов
+      const escapeMarkdown = (text: string | number | null | undefined): string => {
+        if (text === null || text === undefined) return 'не установлен';
+        return String(text).replace(/[*_`[\]()]/g, '\\$&');
+      };
+  
       const profileText = `
-👤 *Ваш профиль EQFLORER*
-
-📱 *Telegram ID:* ${user.tg_id}
-⚡ *Плечо:* ${user.leverage}x
-📈 *Мин. спред:* ${user.min_spread}%
-📉 *Макс. спред:* ${user.max_spread || 'не установлен'}%
-💰 *Позиция:* $${user.value_in_position}
-🏢 *MCAP:* $${user.mcap.toLocaleString()}
-💧 *Ликвидность:* $${user.liquidity.toLocaleString()}
-
-📊 *Объемы:*
-- 5м: ${user.vol_5m ? `$${user.vol_5m.toLocaleString()}` : 'не установлен'}
-- 1ч: ${user.vol_1h ? `$${user.vol_1h.toLocaleString()}` : 'не установлен'}
-- 24ч: ${user.vol_24h ? `$${user.vol_24h.toLocaleString()}` : 'не установлен'}
-
-🔄 *Прокси:* ${user.proxy || 'не установлен'}
-
-*Обновлено:* ${user.updatedAt.toLocaleString('ru-RU')}
+  👤 *Ваш профиль EQFLORER*
+  
+  📱 *Telegram ID:* ${escapeMarkdown(user.tg_id)}
+  ⚡ *Плечо:* ${escapeMarkdown(user.leverage)}x
+  📈 *Мин\\. спред:* ${escapeMarkdown(user.min_spread)}%
+  📉 *Макс\\. спред:* ${escapeMarkdown(user.max_spread)}
+  💰 *Позиция:* $${escapeMarkdown(user.value_in_position)}
+  🏢 *MCAP:* $${escapeMarkdown(user.mcap.toLocaleString())}
+  💧 *Ликвидность:* $${escapeMarkdown(user.liquidity.toLocaleString())}
+  
+  📊 *Объемы:*
+  \\- 5м: ${user.vol_5m ? `$${escapeMarkdown(user.vol_5m.toLocaleString())}` : 'не установлен'}
+  \\- 1ч: ${user.vol_1h ? `$${escapeMarkdown(user.vol_1h.toLocaleString())}` : 'не установлен'}
+  \\- 24ч: ${user.vol_24h ? `$${escapeMarkdown(user.vol_24h.toLocaleString())}` : 'не установлен'}
+  
+  🔄 *Прокси:* ${escapeMarkdown(user.proxy)}
+  
+  *Обновлено:* ${escapeMarkdown(user.updatedAt.toLocaleString('ru-RU'))}
       `.trim();
-
+  
       const buttons = Markup.inlineKeyboard([
         [Markup.button.callback('✏️ Редактировать настройки', 'edit_profile')],
         [Markup.button.callback('📊 Обновить данные', 'update_stats')],
         [Markup.button.callback('🏠 Главное меню', 'main_menu')]
       ]);
-
+  
       if (ctx.callbackQuery) {
         await ctx.editMessageText(profileText, { 
           parse_mode: 'Markdown' as const,
@@ -162,6 +175,7 @@ export class TelegramUIService implements OnModuleInit {
         await ctx.replyWithMarkdown(profileText, buttons);
       }
     } catch (error) {
+      this.logger.error(`Error finding user with tgId ${tgId}:`, error);
       await ctx.reply('❌ Профиль не найден. Пожалуйста, зарегистрируйтесь через веб-интерфейс или обратитесь к администратору.');
     }
   }
@@ -181,14 +195,27 @@ export class TelegramUIService implements OnModuleInit {
       [Markup.button.callback('🔙 Назад к профилю', 'view_profile')],
       [Markup.button.callback('🏠 Главное меню', 'main_menu')]
     ]);
-
-    await ctx.editMessageText(
-      '⚙️ *Редактирование настроек EQFLORER*\n\nВыберите параметр для изменения:',
-      { 
-        parse_mode: 'Markdown' as const,
-        ...buttons 
-      }
-    );
+  
+    // Проверяем, можем ли мы редактировать сообщение
+    if (ctx.callbackQuery) {
+      // Это callback query - можем редактировать
+      await ctx.editMessageText(
+        '⚙️ *Редактирование настроек EQFLORER*\n\nВыберите параметр для изменения:',
+        { 
+          parse_mode: 'Markdown' as const,
+          ...buttons 
+        }
+      );
+    } else {
+      // Это обычное сообщение - отправляем новое
+      await ctx.reply(
+        '⚙️ *Редактирование настроек EQFLORER*\n\nВыберите параметр для изменения:',
+        { 
+          parse_mode: 'Markdown' as const,
+          ...buttons 
+        }
+      );
+    }
   }
 
   async handleEditField(ctx: MyContext) {
