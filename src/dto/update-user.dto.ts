@@ -13,7 +13,7 @@ export class UpdateUserDto extends PartialType(CreateUserDto) {
 
   @IsOptional()
   @IsBoolean()
-  active:boolean;
+  active?:boolean;
 
   @IsOptional()
   @IsNumber()

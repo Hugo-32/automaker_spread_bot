@@ -1,17 +1,23 @@
+// src/position/position.consumer.ts
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { io, Socket } from 'socket.io-client';
 import { SpreadEventPayload } from '../realtime/events';
+import { MexcService } from '../exchanges/mexc.service';
+import { PrismaService } from '../../prisma/prisma.service';
 
 @Injectable()
 export class PositionWsConsumer implements OnModuleInit {
   private readonly logger = new Logger(PositionWsConsumer.name);
   private socket: Socket;
 
-  onModuleInit() {
+  constructor(
+    private readonly mexcService: MexcService,
+    private readonly prisma: PrismaService,
+  ) {}
 
+  onModuleInit() {
     this.socket = io('http://localhost:3000/signals', {
       transports: ['websocket'],
-      query: { /* можно ограничить поток: network: 'eth', symbol: 'ABC' */ }
     });
 
     this.socket.on('connect', () => this.logger.log(`WS connected: ${this.socket.id}`));
@@ -25,21 +31,108 @@ export class PositionWsConsumer implements OnModuleInit {
   private async handleSpread(payload: SpreadEventPayload) {
     this.logger.log(`[${payload.event}] ${payload.symbol} ${payload.direction} spread=${payload.spread.toFixed(2)}%`);
 
-    // Примеры базовых фильтров/правил:
-    if (payload.event === 'SPREAD_ALERT') {
+    try {
+      const activeUsers = await this.prisma.user.findMany({
+        where: { active: true },
+      });
 
+      for (const user of activeUsers) {
+        await this.processUserSpread(user, payload);
+      }
+    } catch (error) {
+      this.logger.error('Ошибка обработки спреда:', error);
     }
-    if (payload.event === 'SPREAD_CLOSED')
-    {
+  }
 
+  private async processUserSpread(user: any, payload: SpreadEventPayload) {
+    if (!this.checkUserFilters(user, payload)) {
+      return;
     }
-    return
 
-    // TODO: идемпотентность (проверить payload.id в БД)
-    // TODO: риск-чеки (ликвидность/объём, лимиты)
-    // TODO: рассчитать размер позиции, затем вызвать MexcService/Adapter
+    try {
+      if (payload.event === 'SPREAD_ALERT') {
+        await this.openPositionForUser(user, payload);
+      } else if (payload.event === 'SPREAD_CLOSED') {
+        await this.closePositionForUser(user, payload);
+      }
+    } catch (error) {
+      this.logger.error(`Ошибка обработки для пользователя ${user.tg_id}:`, error);
+    }
+  }
 
-    // Пример заглушки:
-    // await this.orderExecutor.openPosition({ symbol: payload.symbol, side: payload.direction === 'LONG' ? 'BUY' : 'SELL', ... });
+  private checkUserFilters(user: any, payload: SpreadEventPayload): boolean {
+    if (payload.spread < user.min_spread) {
+      return false;
+    }
+
+
+    if (user.max_spread && payload.spread > user.max_spread) {
+      return false;
+    }
+
+    // TODO: Добавить проверки MCAP, ликвидности, объемов
+    return true;
+  }
+
+  private async openPositionForUser(user: any, payload: SpreadEventPayload) {
+    const orderData = {
+      symbol: payload.symbol.replace('-', '_'), // Форматируем символ для MEXC
+      side: payload.direction === 'LONG' ? 1 : 3, // 1 - long, 3 - short
+      openType: 1, // isolated
+      type: 5, // market order
+      vol: this.calculatePositionSize(user, payload),
+      leverage: user.leverage,
+    };
+
+    this.logger.log(`Открытие позиции для ${user.tg_id}:`, orderData);
+    
+    const result = await this.mexcService.openPosition(
+      orderData,
+      user.webkey,
+      user.proxy,
+    );
+
+    this.logger.log(`Позиция открыта для ${user.tg_id}:`, result);
+  }
+
+  private async closePositionForUser(user: any, payload: SpreadEventPayload) {
+    // Получаем открытые позиции пользователя
+    const positions = await this.mexcService.getOpenPositions(
+      user.webkey,
+      user.proxy,
+      payload.symbol.replace('-', '_'),
+    );
+
+    if (positions?.data?.length > 0) {
+      // Закрываем позицию
+      const closeOrder = {
+        symbol: payload.symbol.replace('-', '_'),
+        side: payload.direction === 'LONG' ? 2 : 4, // 2 - close long, 4 - close short
+        openType: 1,
+        type: 5, // market order
+        vol: positions.data[0].vol, // Закрываем весь объем
+        leverage: user.leverage,
+      };
+
+      this.logger.log(`Закрытие позиции для ${user.tg_id}:`, closeOrder);
+      
+      const result = await this.mexcService.openPosition(
+        closeOrder,
+        user.webkey,
+        user.proxy,
+      );
+
+      this.logger.log(`Позиция закрыта для ${user.tg_id}:`, result);
+    }
+  }
+
+  private calculatePositionSize(user: any, payload: SpreadEventPayload): number {
+
+    const baseSize = user.value_in_position / user.leverage;
+    
+
+    const spreadMultiplier = Math.min(payload.spread / user.min_spread, 2);
+    
+    return Math.round(baseSize * spreadMultiplier);
   }
 }
