@@ -1,6 +1,6 @@
 // src/position/position.consumer.ts
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { io, Socket } from 'socket.io-client';
+import { EventEmitterService } from '../event-emitter/event-emmiter.service';
 import { SpreadEventPayload } from '../realtime/events';
 import { MexcService } from '../exchanges/mexc.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -8,24 +8,33 @@ import { PrismaService } from '../../prisma/prisma.service';
 @Injectable()
 export class PositionWsConsumer implements OnModuleInit {
   private readonly logger = new Logger(PositionWsConsumer.name);
-  private socket: Socket;
 
   constructor(
     private readonly mexcService: MexcService,
     private readonly prisma: PrismaService,
-  ) {}
+    private readonly eventEmitter: EventEmitterService, // Добавляем EventEmitter
+  ) {
+    this.logger.log('🔧 PositionWsConsumer constructor called');
+    this.logger.log('🔧 MexcService injected:', !!this.mexcService);
+    this.logger.log('🔧 PrismaService injected:', !!this.prisma);
+    this.logger.log('🔧 EventEmitter injected:', !!this.eventEmitter);
+  }
 
   onModuleInit() {
-    this.socket = io('http://localhost:3000/signals', {
-      transports: ['websocket'],
-    });
-
-    this.socket.on('connect', () => this.logger.log(`WS connected: ${this.socket.id}`));
-    this.socket.on('disconnect', (reason) => this.logger.warn(`WS disconnected: ${reason}`));
-
-    this.socket.on('spread', (payload: SpreadEventPayload) => {
+    this.logger.log('🚀 PositionWsConsumer: Starting EventEmitter listener...');
+    
+    // Слушаем события spread
+    this.eventEmitter.on('spread', (payload: SpreadEventPayload) => {
+      this.logger.log(`📊 Received spread event: ${payload.symbol}`);
       this.handleSpread(payload).catch(err => this.logger.error(err));
     });
+    
+    // Слушаем тестовые события
+    this.eventEmitter.on('test', (data: any) => {
+      this.logger.log(`🧪 Test event received:`, data);
+    });
+    
+    this.logger.log('✅ PositionWsConsumer: EventEmitter listener started');
   }
 
   private async handleSpread(payload: SpreadEventPayload) {
@@ -37,7 +46,7 @@ export class PositionWsConsumer implements OnModuleInit {
       });
 
       for (const user of activeUsers) {
-        console.log('user', user);
+        console.log('userTGGGG', user);
         await this.processUserSpread(user, payload);
       }
     } catch (error) {
@@ -52,7 +61,7 @@ export class PositionWsConsumer implements OnModuleInit {
 
     try {
       if (payload.event === 'SPREAD_ALERT') {
-        console.log('payload', payload);
+        console.log('payload123', payload);
         await this.openPositionForUser(user, payload);
       } else if (payload.event === 'SPREAD_CLOSED') {
         await this.closePositionForUser(user, payload);
@@ -63,17 +72,22 @@ export class PositionWsConsumer implements OnModuleInit {
   }
 
   private checkUserFilters(user: any, payload: SpreadEventPayload): boolean {
-    if (payload.spread < user.min_spread) {
-      console.log('min_spread', user.min_spread);
+    this.logger.log(`Проверка фильтров для ${user.tg_id}:`);
+    
+    const absSpread = Math.abs(payload.spread);
+    this.logger.log(`- Спред: ${payload.spread}% (абсолютный: ${absSpread}%), Мин: ${user.min_spread}%, Макс: ${user.max_spread || 'не установлен'}%`);
+    
+    if (absSpread < user.min_spread) {
+      this.logger.log(`❌ Абсолютный спред ${absSpread}% меньше минимального ${user.min_spread}%`);
       return false;
     }
-
-
-    if (user.max_spread && payload.spread > user.max_spread) {
+  
+    if (user.max_spread && absSpread > user.max_spread) {
+      this.logger.log(`❌ Абсолютный спред ${absSpread}% больше максимального ${user.max_spread}%`);
       return false;
     }
-
-    // TODO: Добавить проверки MCAP, ликвидности, объемов
+  
+    this.logger.log(`✅ Фильтры пройдены для ${user.tg_id}`);
     return true;
   }
 
@@ -86,16 +100,21 @@ export class PositionWsConsumer implements OnModuleInit {
       vol: this.calculatePositionSize(user, payload),
       leverage: user.leverage,
     };
-
+  
     this.logger.log(`Открытие позиции для ${user.tg_id}:`, orderData);
     
-    const result = await this.mexcService.openPosition(
-      orderData,
-      user.webkey,
-      user.proxy,
-    );
-
-    this.logger.log(`Позиция открыта для ${user.tg_id}:`, result);
+    try {
+      const result = await this.mexcService.openPosition(
+        orderData,
+        user.webkey,
+        user.proxy,
+      );
+  
+      this.logger.log(`✅ Позиция открыта для ${user.tg_id}:`, result);
+    } catch (error) {
+      this.logger.error(`❌ Ошибка открытия позиции для ${user.tg_id}:`, error.message);
+      this.logger.error(`❌ Детали ошибки:`, error);
+    }
   }
 
   private async closePositionForUser(user: any, payload: SpreadEventPayload) {

@@ -3,23 +3,25 @@ import { AppController } from './app.controller';
 import { ConfigModule } from '@nestjs/config';
 import { AppService } from './app.service';
 import { MexcModule } from './exchanges/mexc.module'; // Импортируем модуль вместо сервиса
-import { TelegramModule } from './telegram/telegram.module';
+import { TelegramService } from './telegram/telegram.service';
+import { TelegramUIService } from './telegram/telegram-ui.service';
 import { DexScreenerController } from './dex/dexsreener.controller';
 import { DexScreenerService } from './dex/dexscreener.service';
 import { RealtimeModule } from './realtime/realtime.module';
 import { PositionModule } from './position/position.module';
 import { HttpModule } from '@nestjs/axios';
+import { UsersModule } from './users/users.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot(),
     HttpModule,
-    RealtimeModule,
+    RealtimeModule, // EventEmitterService будет доступен через RealtimeModule
     PositionModule,
-    TelegramModule,
-    MexcModule, // Добавляем модуль
+    MexcModule,
+    UsersModule
   ],
-  controllers: [AppController, DexScreenerController], // Убираем MexcController отсюда
-  providers: [AppService, DexScreenerService], // Убираем MexcService отсюда
+  controllers: [AppController, DexScreenerController],
+  providers: [AppService, DexScreenerService, TelegramService, TelegramUIService],
 })
 export class AppModule {}

@@ -5,6 +5,7 @@ import { Spread } from '../market-data/types';
 import { TelegramService } from '../telegram/telegram.service';
 import { MexcService } from '../exchanges/mexc.service';
 import { RealtimeService } from '../realtime/realtime.service';
+import { EventEmitterService } from '../event-emitter/event-emmiter.service';
 
 const exceptions = ["TRUMP","X","GAS"];
 
@@ -38,7 +39,8 @@ export class DexScreenerService implements OnModuleInit {
   constructor(
     private readonly telegramService: TelegramService,
     private readonly mexcService: MexcService,
-    private readonly realtime: RealtimeService,
+    private readonly realtimeService: RealtimeService,
+    private readonly eventEmitter: EventEmitterService, // Добавляем EventEmitter
   ) {}
 
   onModuleInit() {
@@ -84,7 +86,9 @@ export class DexScreenerService implements OnModuleInit {
     }
   }
   private publishSpreadWS(spread: Spread) {
-    this.realtime.publishSpread({
+    this.eventEmitter.emitSpreadEvent({
+      id: `${spread.contract}_${spread.network}_${Date.now()}`,
+      ts: Date.now(),
       event: 'SPREAD_ALERT',
       symbol: spread.symbol,
       contract: spread.contract,
@@ -245,15 +249,21 @@ export class DexScreenerService implements OnModuleInit {
             messages: msgs,
           });
 
-            this.realtime.publishSpread({
+          this.eventEmitter.emitSpreadEvent({
+            id: `${current.contract}_${current.network}_${Date.now()}`,
             event: 'SPREAD_CLOSED',
-            symbol,
+            symbol: symbol,
             contract: current.contract,
             network: String(current.network).toLowerCase(),
             spread: absSpread,
             direction: current.spread < 0 ? 'LONG' : 'SHORT',
             futurePrice: Number(current.futurePriceNum),
-           spotPrice: Number(current.spotPrice),
+            spotPrice: Number(current.spotPrice),
+            volume: (current as any).volume,
+            liquidity: Number(current.liquidity),
+            dexId: current.dexId,
+            mexcTicker: `${symbol}_USDT`,
+            ts: Date.now(),
           });
           replies++;
         }

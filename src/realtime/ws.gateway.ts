@@ -8,7 +8,10 @@ import { SpreadEventPayload } from './events';
 
 @WebSocketGateway({
   namespace: '/signals',     // http://localhost:3000/signals (socket.io namespace)
-  cors: { origin: true }     // локально — без ограничений
+  cors: { origin: "*", // Разрешить все источники
+    methods: ["GET", "POST"]
+  },
+  transports: ['websocket', 'polling']     // локально — без ограничений
 })
 export class SignalsGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
   private readonly logger = new Logger(SignalsGateway.name);
@@ -16,19 +19,25 @@ export class SignalsGateway implements OnGatewayInit, OnGatewayConnection, OnGat
   @WebSocketServer() server: Server;
 
   afterInit() {
-    this.logger.log(`WS Gateway initialized at namespace /signals`);
+    this.logger.log(`🚀 WS Gateway initialized at namespace /signals`);
+    this.logger.log(`🔌 WebSocket server is ready for connections`);
   }
-
+  
   handleConnection(client: Socket) {
-    this.logger.log(`Client connected: ${client.id}`);
+    this.logger.log(`✅ Client connected: ${client.id}`);
+    this.logger.log(`📡 Client IP: ${client.handshake.address}`);
+    
     const network = (client.handshake.query?.network as string) || '';
     const symbol  = (client.handshake.query?.symbol  as string) || '';
     if (network) client.join(`net:${network.toLowerCase()}`);
     if (symbol)  client.join(`sym:${symbol.toUpperCase()}`);
+    
+    // Отправляем тестовое сообщение
+    client.emit('test', { message: 'Connection established', timestamp: Date.now() });
   }
-
+  
   handleDisconnect(client: Socket) {
-    this.logger.log(`Client disconnected: ${client.id}`);
+    this.logger.log(`❌ Client disconnected: ${client.id}`);
   }
 
   broadcast(payload: SpreadEventPayload) {
