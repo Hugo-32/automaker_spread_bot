@@ -210,13 +210,16 @@ export class MexcService {
     async getInfoUser(web_key: string, proxyConfig: string) {
       try {
         const agent = this.createProxyAgent(proxyConfig);
+
         const sign = this.mexc_crypto(web_key, obj_template);
-  
+
+        const headers = getRandomHeaders(web_key, sign);
+
         const response = await firstValueFrom(
           this.httpService.get(
             'https://futures.mexc.com/api/v1/private/account/asset/USDT',
             {
-              headers: getRandomHeaders(web_key, sign),
+              headers: headers,
               httpsAgent: agent,
               timeout: 5000,
             },
@@ -224,7 +227,7 @@ export class MexcService {
         );
   
         this.logger.log('Данные получены InfoUser');
-        return response.data.data;
+        return response.data;
       } catch (error) {
         this.logger.error('Ошибка при запросе getInfoUser:', error.message);
         throw error;
@@ -383,6 +386,50 @@ export class MexcService {
       } catch (error) {
         this.logger.error('Ошибка при получении позиций:', error.message);
         throw error;
+      }
+    }
+
+    async getOpenOrders(web_key: string, proxyConfig: string, symbol: string) {
+      try {
+        if (!proxyConfig) {
+          console.error('Прокси не найден. Запрос отменён.')
+          return null
+        }
+    
+        console.log('Используем прокси:', proxyConfig)
+    
+        const proxyUrl = `http://${proxyConfig}`
+        const agent = this.createProxyAgent(proxyConfig);
+        const sign = this.mexc_crypto(web_key, { symbol });
+    
+        let response = await axios({
+          method: 'GET',
+          url: 'https://futures.mexc.com/api/v1/private/stoporder/open_orders',
+          headers: getRandomHeaders(web_key, sign),
+          httpsAgent: agent,
+          timeout: 5000,
+        })
+    
+        if (response.data.code === 510) {
+          response = await axios({
+            method: 'GET',
+            url: 'https://futures.mexc.com/api/v1/private/position/list/history_positions',
+            headers: getRandomHeaders(web_key, sign),
+            httpsAgent: agent,
+            params: symbol ? { symbol } : {},
+            timeout: 5000,
+          })
+        }
+    
+        this.logger.log('Данные об ордерах:', response?.data)
+        return response?.data
+      } catch (error) {
+        this.logger.log('Ошибка при получении списка ордеров:', error.message)
+        this.logger.log(
+          'Детали ошибки:',
+          error.response ? error.response.data : 'Нет данных'
+        )
+        return null
       }
     }
   

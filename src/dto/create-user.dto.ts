@@ -13,4 +13,8 @@ export class CreateUserDto
     vol_5m?:number;
     vol_1h?:number;
     vol_24h?:number;
+    take_profit?:number;
+    stop_loss?:number;
+    max_count_positions?:number;
+    max_diff?:number;
 }

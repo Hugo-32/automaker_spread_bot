@@ -12,6 +12,7 @@ export interface SpreadEventPayload {
   spotPrice: number;
   volume?: Record<string, number>;
   liquidity?: number;
+  marketCap?: number;
   dexId?: string;
   mexcTicker?: string;
   ts: number;                 // epoch ms

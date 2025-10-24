@@ -23,6 +23,10 @@ model User {
   vol_5m            Float?
   vol_1h            Float?
   vol_24h           Float?
+  take_profit     Float?     
+  stop_loss       Float?       
+  max_count_positions Int? 
+  max_diff        Float? 
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 

@@ -86,6 +86,7 @@ export class DexScreenerService implements OnModuleInit {
     }
   }
   private publishSpreadWS(spread: Spread) {
+    console.log('SPREAD1234', spread);
     this.eventEmitter.emitSpreadEvent({
       id: `${spread.contract}_${spread.network}_${Date.now()}`,
       ts: Date.now(),
@@ -99,6 +100,7 @@ export class DexScreenerService implements OnModuleInit {
       spotPrice: Number(spread.spotPrice),
       volume: (spread as any).volume,
       liquidity: Number(spread.liquidity),
+      marketCap: spread.marketCap ? Number(spread.marketCap) : undefined,
       dexId: spread.dexId,
       mexcTicker: `${spread.symbol}_USDT`,
     });
@@ -249,6 +251,8 @@ export class DexScreenerService implements OnModuleInit {
             messages: msgs,
           });
 
+          console.log('CURRENT123', current);
+
           this.eventEmitter.emitSpreadEvent({
             id: `${current.contract}_${current.network}_${Date.now()}`,
             event: 'SPREAD_CLOSED',
@@ -261,6 +265,7 @@ export class DexScreenerService implements OnModuleInit {
             spotPrice: Number(current.spotPrice),
             volume: (current as any).volume,
             liquidity: Number(current.liquidity),
+            marketCap: Number(current.marketCap),
             dexId: current.dexId,
             mexcTicker: `${symbol}_USDT`,
             ts: Date.now(),
@@ -609,6 +614,8 @@ export class DexScreenerService implements OnModuleInit {
         );
 
         if (!dexToken) return null;
+
+        //console.log('MCAP123', dexToken)
 
         const spotPrice = parseFloat(dexToken.priceUsd);
         const futurePrice = parseFloat(mexcToken.futurePrice);
