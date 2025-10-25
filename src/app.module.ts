@@ -19,7 +19,7 @@ import { UsersModule } from './users/users.module';
     RealtimeModule, // EventEmitterService будет доступен через RealtimeModule
     PositionModule,
     MexcModule,
-    UsersModule
+    UsersModule,
   ],
   controllers: [AppController, DexScreenerController],
   providers: [AppService, DexScreenerService, TelegramService, TelegramUIService],

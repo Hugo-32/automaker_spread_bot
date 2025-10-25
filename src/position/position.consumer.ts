@@ -4,15 +4,19 @@ import { EventEmitterService } from '../event-emitter/event-emmiter.service';
 import { SpreadEventPayload } from '../realtime/events';
 import { MexcService } from '../exchanges/mexc.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { LockService } from '../common/lock.service';
 
 @Injectable()
 export class PositionWsConsumer implements OnModuleInit {
   private readonly logger = new Logger(PositionWsConsumer.name);
+  private readonly pendingOpen = new Map<number, number>(); // userId -> кол-во "в процессе"
+  
 
   constructor(
     private readonly mexcService: MexcService,
     private readonly prisma: PrismaService,
     private readonly eventEmitter: EventEmitterService, // Добавляем EventEmitter
+    private readonly lock: LockService,   
   ) {
     this.logger.log('🔧 PositionWsConsumer constructor called');
     this.logger.log('🔧 MexcService injected:', !!this.mexcService);
@@ -47,6 +51,7 @@ export class PositionWsConsumer implements OnModuleInit {
 
       for (const user of activeUsers) {
         console.log('userTGGGG', user);
+        
         await this.processUserSpread(user, payload);
       }
     } catch (error) {
@@ -54,92 +59,166 @@ export class PositionWsConsumer implements OnModuleInit {
     }
   }
 
-  private async processUserSpread(user: any, payload: SpreadEventPayload) {
-    if (!this.checkUserFilters(user, payload)) {
-      return;
-    }
+private async processUserSpread(user: any, payload: SpreadEventPayload) {
+  // ВНЕ замка — дешёвые фильтры (спред/ликвидность/объёмы)
+  const baseOk = await this.checkUserFilters(user, payload);
+  if (!baseOk) return;
 
-    try {
-      if (payload.event === 'SPREAD_ALERT') {
-        await this.openPositionForUser(user, payload);
-      } else if (payload.event === 'SPREAD_CLOSED') {
-        await this.closePositionForUser(user, payload);
+  if (payload.event === 'SPREAD_ALERT') {
+    const lockKey = `open:user:${user.id}`; // <<< ГЛАВНОЕ: замок на пользователя
+    await this.lock.withLock(lockKey, async () => {
+      // ДОП. проверка лимита уже внутри замка с учётом "в процессе"
+      const ok = await this.recheckMaxPositionsWithPending(user);
+      if (!ok) {
+        this.logger.log(`⛔️ Лимит позиций исчерпан для ${user.tg_id} (после recheck)`);
+        return;
       }
-    } catch (error) {
-      this.logger.error(`Ошибка обработки для пользователя ${user.tg_id}:`, error);
-    }
-  }
 
-  private checkUserFilters(user: any, payload: SpreadEventPayload): boolean {
+      // Регистрируем "открытие в процессе"
+      this.incPending(user.id);
+      try {
+        await this.openPositionForUser(user, payload);
+      } finally {
+        this.decPending(user.id);
+      }
+    });
+  } else if (payload.event === 'SPREAD_CLOSED') {
+    await this.closePositionForUser(user, payload);
+  }
+}
+
+private async recheckMaxPositionsWithPending(user: any): Promise<boolean> {
+  try {
+    const openPositions = await this.mexcService.getOpenPositions(user.webkey, user.proxy);
+    const count = openPositions?.data?.length ?? 0;
+    const pending = this.getPending(user.id);
+    const totalIfOpenNow = count + pending + 1; // если сейчас откроем ещё одну
+
+    if (user.max_count_positions !== null && user.max_count_positions >= 0) {
+      if (totalIfOpenNow > user.max_count_positions) {
+        this.logger.log(`❌ Лимит: открыто=${count}, в процессе=${pending}, максимум=${user.max_count_positions}`);
+        return false;
+      }
+    }
+    return true;
+  } catch (e) {
+    this.logger.error(`recheckMaxPositionsWithPending error: ${e?.message}`);
+    // При ошибке безопаснее не открывать
+    return false;
+  }
+}
+  private incPending(userId: number) {
+  this.pendingOpen.set(userId, (this.pendingOpen.get(userId) ?? 0) + 1);
+}
+private decPending(userId: number) {
+  const v = (this.pendingOpen.get(userId) ?? 1) - 1;
+  if (v <= 0) this.pendingOpen.delete(userId); else this.pendingOpen.set(userId, v);
+}
+private getPending(userId: number) {
+  return this.pendingOpen.get(userId) ?? 0;
+}
+
+private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<boolean> {
     this.logger.log(`Проверка фильтров для ${user.tg_id}:`);
     
     const absSpread = Math.abs(payload.spread);
     this.logger.log(`- Спред: ${payload.spread}% (абсолютный: ${absSpread}%), Мин: ${user.min_spread}%, Макс: ${user.max_spread || 'не установлен'}%`);
     
-    // Проверка спреда < меньше настроек пользователя
+    // Проверка спреда
     if (absSpread < user.min_spread) {
-      this.logger.log(`❌ Абсолютный спред ${absSpread}% меньше минимального ${user.min_spread}%`);
-      return false;
+        this.logger.log(`❌ Абсолютный спред ${absSpread}% меньше минимального ${user.min_spread}%`);
+        return false;
     }
     
-    // Проверка спреда > настроек пользователя
     if (user.max_spread && absSpread > user.max_spread) {
-      this.logger.log(`❌ Абсолютный спред ${absSpread}% больше максимального ${user.max_spread}%`);
-      return false;
+        this.logger.log(`❌ Абсолютный спред ${absSpread}% больше максимального ${user.max_spread}%`);
+        return false;
     }
 
-    // Проверка ликивдности
+    // Проверка ликвидности
     if (payload.liquidity !== undefined && user.liquidity > 0) {
-      this.logger.log(`- Ликвидность: ${payload.liquidity}, Мин: ${user.liquidity}`);
-      if (payload.liquidity < user.liquidity) {
-        this.logger.log(`❌ Ликвидность ${payload.liquidity} меньше минимальной ${user.liquidity}`);
-        return false;
-      }
+        this.logger.log(`- Ликвидность: ${payload.liquidity}, Мин: ${user.liquidity}`);
+        if (payload.liquidity < user.liquidity) {
+            this.logger.log(`❌ Ликвидность ${payload.liquidity} меньше минимальной ${user.liquidity}`);
+            return false;
+        }
     }
 
     // Проверка mcap
     if (payload.marketCap !== undefined && user.mcap > 0) {
-      this.logger.log(`- Mcap: ${payload.marketCap}, Мин: ${user.mcap}`);
-      if (payload.marketCap < user.mcap) {
-        this.logger.log(`❌ Mcap ${payload.marketCap} меньше минимальной ${user.mcap}`);
-        return false;
-      }
+        this.logger.log(`- Mcap: ${payload.marketCap}, Мин: ${user.mcap}`);
+        if (payload.marketCap < user.mcap) {
+            this.logger.log(`❌ Mcap ${payload.marketCap} меньше минимальной ${user.mcap}`);
+            return false;
+        }
     }
 
     // Проверка объемов торгов
-    if (payload.volume && user.vol_5m !== null && user.vol_5m > 0) {
-      const vol5m = payload.volume['m5'] || 0;
-      this.logger.log(`- Объем 5м: ${vol5m}, Мин: ${user.vol_5m}`);
-      if (vol5m < user.vol_5m) {
-        this.logger.log(`❌ Объем 5м ${vol5m} меньше минимального ${user.vol_5m}`);
-        return false;
-      }
+    if (payload.volume) {
+        if (user.vol_5m !== null && user.vol_5m > 0) {
+            const vol5m = payload.volume['m5'] || 0;
+            this.logger.log(`- Объем 5м: ${vol5m}, Мин: ${user.vol_5m}`);
+            if (vol5m < user.vol_5m) {
+                this.logger.log(`❌ Объем 5м ${vol5m} меньше минимального ${user.vol_5m}`);
+                return false;
+            }
+        }
+
+        if (user.vol_1h !== null && user.vol_1h > 0) {
+            const vol1h = payload.volume['h1'] || 0;
+            this.logger.log(`- Объем 1ч: ${vol1h}, Мин: ${user.vol_1h}`);
+            if (vol1h < user.vol_1h) {
+                this.logger.log(`❌ Объем 1ч ${vol1h} меньше минимального ${user.vol_1h}`);
+                return false;
+            }
+        }
+
+        if (user.vol_24h !== null && user.vol_24h > 0) {
+            const vol24h = payload.volume['h24'] || 0;
+            this.logger.log(`- Объем 24ч: ${vol24h}, Мин: ${user.vol_24h}`);
+            if (vol24h < user.vol_24h) {
+                this.logger.log(`❌ Объем 24ч ${vol24h} меньше минимального ${user.vol_24h}`);
+                return false;
+            }
+        }
     }
 
-    if (payload.volume && user.vol_1h !== null && user.vol_1h > 0) {
-      const vol1h = payload.volume['h1'] || 0;
-      this.logger.log(`- Объем 1ч: ${vol1h}, Мин: ${user.vol_1h}`);
-      if (vol1h < user.vol_1h) {
-        this.logger.log(`❌ Объем 1ч ${vol1h} меньше минимального ${user.vol_1h}`);
-        return false;
-      }
+
+    if (user.max_count_positions !== null && user.max_count_positions >= 0) {
+        try {
+
+            if (user.max_count_positions === 0) {
+                this.logger.log(`❌ Достигнут лимит позиций: ${user.max_count_positions}/${user.max_count_positions}`);
+                return false;
+            }
+            await new Promise(resolve => setTimeout(resolve, 3000));
+            const openPositions = await this.mexcService.getOpenPositions(
+                user.webkey,
+                user.proxy
+            );
+            
+            const count_positions = openPositions?.data?.length || 0;
+            
+            this.logger.log(`📊 Открытые позиции: ${count_positions}, Максимум: ${user.max_count_positions}`);
+            
+            if (count_positions >= user.max_count_positions) {
+                this.logger.log(`❌ Достигнут лимит позиций: ${count_positions}/${user.max_count_positions}`);
+                return false;
+            }
+            
+            this.logger.log(`✅ Лимит позиций не превышен: ${count_positions}/${user.max_count_positions}`);
+            
+        } catch (error) {
+            this.logger.error(`❌ Ошибка при проверке открытых позиций для ${user.tg_id}:`, error.message);
+            this.logger.log(`⚠️ Пропускаем проверку лимита позиций из-за ошибки API`);
+        }
     }
 
-    if (payload.volume && user.vol_24h !== null && user.vol_24h > 0) {
-      const vol24h = payload.volume['h24'] || 0;
-      this.logger.log(`- Объем 24ч: ${vol24h}, Мин: ${user.vol_24h}`);
-      if (vol24h < user.vol_24h) {
-        this.logger.log(`❌ Объем 24ч ${vol24h} меньше минимального ${user.vol_24h}`);
-        return false;
-      }
-    }
-  
     this.logger.log(`✅ Фильтры пройдены для ${user.tg_id}`);
     return true;
-  }
-
+}
   private async openPositionForUser(user: any, payload: SpreadEventPayload) {
-    await new Promise(resolve => setTimeout(resolve, 2000));
+    await new Promise(resolve => setTimeout(resolve, 1000));
 
     const orderData = {
       symbol: payload.symbol + '_USDT', // Форматируем символ для MEXC
@@ -178,10 +257,9 @@ export class PositionWsConsumer implements OnModuleInit {
       const need_symbol = symbol;
       const leverage = user.leverage;
   
-      // Получаем детали символа для точности цены
+
       const detail = await this.mexcService.getDetail(webKey, proxyConfig, symbol);
       
-      // Получаем открытые позиции для расчета средней цены
       const tpPositions = await this.mexcService.getOpenPositions(
         webKey,
         proxyConfig,
@@ -189,6 +267,8 @@ export class PositionWsConsumer implements OnModuleInit {
       );
   
       let avgPrice;
+
+      console.log("tpPositions333",tpPositions)
   
       if (tpPositions?.data && Array.isArray(tpPositions.data)) {
         const position = tpPositions.data.find(
@@ -196,7 +276,7 @@ export class PositionWsConsumer implements OnModuleInit {
             item.symbol.trim().toUpperCase() ===
             need_symbol.trim().toUpperCase()
         );
-  
+        console.log("position in if111",position)
         avgPrice = position ? position.openAvgPrice : null;
         this.logger.log(`Средняя цена открытия позиции: ${avgPrice}`);
       } else {
@@ -234,6 +314,7 @@ export class PositionWsConsumer implements OnModuleInit {
       const position = positions?.data?.find(
         item => item.symbol.trim().toUpperCase() === symbol.trim().toUpperCase()
       );
+      console.log("POS123",position)
       
       if (!position) {
         this.logger.error('Позиция не найдена для установки TP');
@@ -242,7 +323,6 @@ export class PositionWsConsumer implements OnModuleInit {
   
       const closeVol = position.vol;
   
-      // Рассчитываем цену Take Profit
       let tpPrice = avgPrice + (avgPrice * (user.take_profit / 100)) / leverage;
   
       // Определяем сторону закрытия (4 = Close Long, 2 = Close Short)
