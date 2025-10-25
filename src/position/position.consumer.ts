@@ -321,7 +321,7 @@ private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<
         return;
       }
   
-      const closeVol = position.vol;
+      const closeVol = position.holdVol;
   
       let tpPrice = avgPrice + (avgPrice * (user.take_profit / 100)) / leverage;
   
@@ -358,7 +358,7 @@ private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<
   private async setStopLoss(user: any, payload: SpreadEventPayload, avgPrice: number, leverage: number, detail: any, symbol: string, webKey: string, proxyConfig: string) {
     try {
       // Получаем открытые ордера для изменения Stop Loss
-      const slPositions = await this.mexcService.getOpenOrders(webKey, proxyConfig, symbol);
+      const slPositions = await this.mexcService.getOpenPositions(webKey, proxyConfig, symbol);
   
       let order;
   
@@ -368,6 +368,7 @@ private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<
             item.symbol.trim().toUpperCase() ===
             symbol.trim().toUpperCase()
         );
+        console.log("SL POSITIONS",slPositions)
   
         order = position;
       } else {
@@ -390,7 +391,8 @@ private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<
         this.logger.log(`🛑 Установка Stop Loss для ${user.tg_id}:`, slObj);
         
         // Здесь нужно вызвать метод для изменения Stop Loss
-        // const slRes = await this.mexcService.modifyStopLoss(slObj, webKey, proxyConfig);
+        const slRes = await this.mexcService.modifyStopLoss(slObj, webKey, proxyConfig);
+        console.log("ОТВЕТ СТОП-ЛОСС",slRes)
         
       } else {
         this.logger.log(`⚠️ Ордер не найден для установки Stop Loss для ${symbol}`);

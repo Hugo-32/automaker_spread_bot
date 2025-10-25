@@ -334,6 +334,36 @@ export class MexcService {
         throw error;
       }
     }
+
+
+    async modifyStopLoss(obj: any, web_key: string, proxyConfig: string) {
+      try {
+        this.logger.log(
+          `Открытие позиции: ${obj.side === 1 ? 'BUY' : 'SELL'} ${obj.symbol}`,
+        );
+  
+        const agent = this.createProxyAgent(proxyConfig);
+        const sign = this.mexc_crypto(web_key, obj);
+  
+        const response = await firstValueFrom(
+          this.httpService.post(
+            'https://futures.mexc.com/api/v1/private/stoporder/change_plan_order',
+            obj,
+            {
+              headers: getRandomHeaders(web_key, sign),
+              httpsAgent: agent,
+              timeout: 5000,
+            },
+          ),
+        );
+  
+        this.logger.log('Позиция успешно открыта');
+        return response.data;
+      } catch (error) {
+        this.logger.error('Ошибка при открытии позиции:', error.message);
+        throw error;
+      }
+    }
   
     async openPosition(obj: any, web_key: string, proxyConfig: string) {
       try {
