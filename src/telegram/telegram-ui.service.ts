@@ -6,6 +6,7 @@ import { Update } from 'telegraf/types';
 import { UsersService } from '../users/users.service';
 import { UpdateUserDto } from '../dto/update-user.dto';
 import { PrismaService } from '../../prisma/prisma.service';
+import { MexcService } from '../exchanges/mexc.service';
 
 interface MySession {
   action?: string;
@@ -28,6 +29,7 @@ export class TelegramUIService implements OnModuleInit {
     private configService: ConfigService,
     private usersService: UsersService,
     private prisma: PrismaService,
+    private mexcService: MexcService,
   ) {
     this.uiBotToken = this.configService.get<string>('TELEGRAM_UI_BOT_TOKEN');
     
@@ -61,6 +63,10 @@ export class TelegramUIService implements OnModuleInit {
     // Просмотр профиля
     this.bot.action('view_profile', this.handleViewProfile.bind(this));
     
+    // Обработчик кнопки "Статус"
+    this.bot.hears('Вкл/Выкл 🔴', this.handleStatus.bind(this));
+
+    this.bot.hears('Вкл/Выкл 🟢', this.handleStatus.bind(this));
     // Редактирование данных
     this.bot.action('edit_profile', this.handleEditProfile.bind(this));
     
@@ -113,8 +119,22 @@ export class TelegramUIService implements OnModuleInit {
   }
 
   async showMainMenu(ctx: MyContext) {
+    const tgId = ctx.from?.id.toString();
+    let statusIcon = '🔴';
+    
+    // Получаем статус пользователя для отображения иконки
+    if (tgId) {
+      try {
+        const user = await this.usersService.findByTgId(tgId);
+        statusIcon = user.active ? '🟢' : '🔴';
+      } catch (error) {
+        // Если не удалось получить пользователя, используем иконку по умолчанию
+        this.logger.warn('Could not get user status for menu icon');
+      }
+    }
+
     const menu = Markup.keyboard([
-        ['Статус'],
+      [`Вкл/Выкл ${statusIcon}`],
       ['👤 Мой профиль', '⚙️ Настройки'],
       ['📋 Управление списками'],
     ]).resize();
@@ -616,12 +636,171 @@ ${examples[field]}
     });
   }
 
+  async handleStatus(ctx: MyContext) {
+    const tgId = ctx.from?.id.toString();
+    
+    if (!tgId) {
+      await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+      return;
+    }
+
+    try {
+      const user = await this.usersService.findByTgId(tgId);
+      
+      // Проверяем, установлен ли webkey
+      if (!user.webkey || user.webkey.trim() === '') {
+        await ctx.reply(
+          '⚠️ Webkey не установлен\n\n' +
+          'Для работы бота необходимо установить webkey.\n' +
+          'Пожалуйста, введите ваш webkey:',
+          Markup.keyboard([['❌ Отмена']]).resize()
+        );
+        
+        ctx.session.action = 'setting_webkey';
+        return;
+      }
+
+      // Если webkey есть, проверяем его работоспособность
+      await ctx.reply('🔄 Проверяю работоспособность webkey...');
+      
+      try {
+        // Используем метод getInfoUser для проверки webkey
+        const userInfo = await this.mexcService.getInfoUser(user.webkey, user.proxy);
+        
+        if (userInfo && userInfo.code === 0) {
+          // Webkey работает, переключаем статус
+          const newActiveStatus = !user.active;
+          
+          await this.usersService.update(user.id, { active: newActiveStatus });
+          
+          const statusText = newActiveStatus ? '✅ Включен' : '❌ Выключен';
+          const statusIcon = newActiveStatus ? '🟢' : '🔴';
+          
+          await ctx.reply(
+            `${statusIcon} Статус бота: ${statusText}\n\n` +
+            `Webkey работает корректно.\n` +
+            `Данные аккаунта загружены успешно.`,
+            Markup.keyboard([
+              [`Вкл/Выкл ${statusIcon}`],
+              ['👤 Мой профиль', '⚙️ Настройки'],
+              ['📋 Управление списками'],
+            ]).resize()
+          );
+        } else {
+          throw new Error('Неверный ответ от API');
+        }
+      } catch (error) {
+        this.logger.error(`Ошибка при проверке webkey:`, error);
+        
+        const newActiveStatus = user.active;
+          
+        const statusIcon = newActiveStatus ? '🟢' : '🔴';
+
+        await ctx.reply(
+          '❌ Ошибка при проверке webkey\n\n' +
+          'Возможные причины:\n' +
+          '• Неверный webkey\n' +
+          '• Проблемы с сетью\n' +
+          '• Проблемы с прокси\n\n' +
+          'Попробуйте проверить настройки и повторите попытку.',
+          Markup.keyboard([
+            [`Вкл/Выкл ${statusIcon}`],
+            ['👤 Мой профиль', '⚙️ Настройки'],
+            ['📋 Управление списками'],
+          ]).resize()
+        );
+      }
+      
+    } catch (error) {
+      this.logger.error(`Error handling status:`, error);
+      await ctx.reply('❌ Ошибка при обработке запроса');
+    }
+  }
+
   async handleTextInput(ctx: MyContext) {
     if (!('text' in ctx.message)) {
       return;
     }
 
     const messageText = ctx.message.text;
+
+    // Обработка установки webkey
+    if (ctx.session.action === 'setting_webkey') {
+      if (messageText === '❌ Отмена') {
+        ctx.session.action = undefined;
+        await this.showMainMenu(ctx);
+        return;
+      }
+
+      try {
+        const tgId = ctx.from?.id.toString();
+        if (!tgId) {
+          await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+          return;
+        }
+
+        const user = await this.usersService.findByTgId(tgId);
+        const webkey = messageText.trim();
+
+        if (!webkey || webkey.length < 10) {
+          await ctx.reply('❌ Webkey слишком короткий. Пожалуйста, введите корректный webkey:');
+          return;
+        }
+
+        // Проверяем webkey ПЕРЕД сохранением в БД
+        await ctx.reply('🔄 Проверяю webkey...');
+        
+        try {
+          const userInfo = await this.mexcService.getInfoUser(webkey, user.proxy);
+          
+          if (userInfo && userInfo.code === 0) {
+            // Webkey прошел проверку - только теперь сохраняем в БД
+            await this.usersService.update(user.id, { webkey });
+            
+            ctx.session.action = undefined;
+
+            const newActiveStatus = user.active;
+          
+            const statusIcon = newActiveStatus ? '🟢' : '🔴';
+            
+            await ctx.reply(
+              '✅ Webkey успешно установлен и проверен!\n\n' +
+              'Бот готов к работе.',
+              Markup.keyboard([
+                [`Вкл/Выкл ${statusIcon}`],
+                ['👤 Мой профиль', '⚙️ Настройки'],
+                ['📋 Управление списками'],
+              ]).resize()
+            );
+          } else {
+            throw new Error('Неверный webkey');
+          }
+        } catch (error) {
+          this.logger.error(`Ошибка при проверке webkey:`, error);
+          
+          // Webkey не прошел проверку - НЕ сохраняем, предлагаем ввести новый
+          await ctx.reply(
+            '❌ Webkey не прошел проверку\n\n' +
+            'Возможные причины:\n' +
+            '• Неверный webkey\n' +
+            '• Проблемы с сетью\n' +
+            '• Проблемы с прокси\n\n' +
+            'Пожалуйста, введите корректный webkey:',
+            Markup.keyboard([['❌ Отмена']]).resize()
+          );
+          // Не сбрасываем ctx.session.action, чтобы пользователь мог ввести новый webkey
+        }
+        
+        return;
+      } catch (error) {
+        this.logger.error(`Error setting webkey:`, error);
+        await ctx.reply(
+          '❌ Ошибка при обработке запроса. Пожалуйста, введите webkey снова:',
+          Markup.keyboard([['❌ Отмена']]).resize()
+        );
+        return;
+      }
+    }
 
     // Обработка добавления в списки
     if (ctx.session.action?.startsWith('adding_')) {

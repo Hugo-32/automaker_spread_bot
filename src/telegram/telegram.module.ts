@@ -5,9 +5,10 @@ import { TelegramService } from './telegram.service';
 import { TelegramUIService } from './telegram-ui.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { UsersService } from '../users/users.service';
+import { MexcModule } from '../exchanges/mexc.module';
 
 @Module({
-  imports: [ConfigModule],
+  imports: [ConfigModule, MexcModule],
   providers: [
     TelegramService,      // Существующий сервис для уведомлений
     TelegramUIService,    // Новый сервис для UI бота
