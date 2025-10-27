@@ -10,7 +10,7 @@ datasource db {
 model User {
   id                  Int      @id @default(autoincrement())
   tg_id               String   @unique
-  active              Boolean  @default(true)
+  active              Boolean  @default(false)
   webkey              String
   proxy               String?
   leverage            Int
