@@ -64,9 +64,9 @@ export class TelegramUIService implements OnModuleInit {
     this.bot.action('view_profile', this.handleViewProfile.bind(this));
     
     // Обработчик кнопки "Статус"
-    this.bot.hears('Вкл/Выкл 🔴', this.handleStatus.bind(this));
+    this.bot.hears('Выключен 🔴', this.handleStatus.bind(this));
 
-    this.bot.hears('Вкл/Выкл 🟢', this.handleStatus.bind(this));
+    this.bot.hears('Включен 🟢', this.handleStatus.bind(this));
     // Редактирование данных
     this.bot.action('edit_profile', this.handleEditProfile.bind(this));
     
@@ -126,7 +126,7 @@ export class TelegramUIService implements OnModuleInit {
     if (tgId) {
       try {
         const user = await this.usersService.findByTgId(tgId);
-        statusIcon = user.active ? '🟢' : '🔴';
+        statusIcon = user.active ? 'Включен 🟢' : 'Выключен 🔴';
       } catch (error) {
         // Если не удалось получить пользователя, используем иконку по умолчанию
         this.logger.warn('Could not get user status for menu icon');
@@ -134,7 +134,7 @@ export class TelegramUIService implements OnModuleInit {
     }
 
     const menu = Markup.keyboard([
-      [`Вкл/Выкл ${statusIcon}`],
+      [`${statusIcon}`],
       ['👤 Мой профиль', '⚙️ Настройки'],
       ['📋 Управление списками'],
     ]).resize();
@@ -197,7 +197,14 @@ export class TelegramUIService implements OnModuleInit {
 \\- 1ч: ${user.vol_1h ? `$${escapeMarkdown(user.vol_1h.toLocaleString())}` : 'не установлен'}
 \\- 24ч: ${user.vol_24h ? `$${escapeMarkdown(user.vol_24h.toLocaleString())}` : 'не установлен'}
 
+*Макс. кол-во позиций:* ${escapeMarkdown(user.max_count_positions)}
+*Процент проскальзывания:* ${escapeMarkdown(user.max_diff)}
+*Стоп-лосс:* ${escapeMarkdown(user.stop_loss)}
+*Тейк-профит:* ${escapeMarkdown(user.take_profit)}
+
+
 🔄 *Прокси:* ${escapeMarkdown(user.proxy)}
+
 
 📋 *Списки:*
 \\- 🚫 Черный список: ${blacklistCount} символов
@@ -209,7 +216,6 @@ export class TelegramUIService implements OnModuleInit {
       const buttons = Markup.inlineKeyboard([
         [Markup.button.callback('✏️ Редактировать настройки', 'edit_profile')],
         [Markup.button.callback('📋 Управление списками', 'manage_lists')],
-        [Markup.button.callback('📊 Обновить данные', 'update_stats')],
         [Markup.button.callback('🏠 Главное меню', 'main_menu')]
       ]);
   
@@ -553,6 +559,10 @@ ${listIcon} *Добавление символа в ${listName}*
       [Markup.button.callback('📊 Объем 1ч', 'edit_vol_1h')],
       [Markup.button.callback('📊 Объем 24ч', 'edit_vol_24h')],
       [Markup.button.callback('🔄 Прокси', 'edit_proxy')],
+      [Markup.button.callback('🔄 Макс. кол-во позиций', 'edit_max_count_positions')],
+      [Markup.button.callback('🔄 Процент проскальзывания', 'edit_max_diff')],
+      [Markup.button.callback('🔄 Стоп-лосс', 'edit_stop_loss')],
+      [Markup.button.callback('🔄 Тейк-профит', 'edit_take_profit')],
       [Markup.button.callback('📋 Управление списками', 'manage_lists')],
       [Markup.button.callback('🔙 Назад к профилю', 'view_profile')],
       [Markup.button.callback('🏠 Главное меню', 'main_menu')]
@@ -602,7 +612,11 @@ ${listIcon} *Добавление символа в ${listName}*
       vol_5m: '📊 Объем за 5 минут',
       vol_1h: '📊 Объем за 1 час',
       vol_24h: '📊 Объем за 24 часа',
-      proxy: '🔄 Прокси сервер'
+      proxy: '🔄 Прокси сервер',
+      max_count_positions: '🔄 Макс. кол-во позиций',
+      max_diff: '🔄 Процент проскальзывания',
+      stop_loss: '🔄 Стоп-лосс',
+      take_profit: '🔄 Тейк-профит',
     };
 
     const examples: { [key: string]: string } = {
@@ -615,7 +629,11 @@ ${listIcon} *Добавление символа в ${listName}*
       vol_5m: 'Пример: 50000',
       vol_1h: 'Пример: 600000',
       vol_24h: 'Пример: 15000000',
-      proxy: 'Пример: http://user:pass@proxy.com:8080'
+      proxy: 'Пример: login:password@ip:port',
+      max_count_positions: 'Пример: 3',
+      max_diff: 'Пример: 5',
+      stop_loss: 'Пример: 10',
+      take_profit: 'Пример: 20',
     };
 
     const message = `
@@ -674,14 +692,14 @@ ${examples[field]}
           await this.usersService.update(user.id, { active: newActiveStatus });
           
           const statusText = newActiveStatus ? '✅ Включен' : '❌ Выключен';
-          const statusIcon = newActiveStatus ? '🟢' : '🔴';
+          const statusIcon = newActiveStatus ? 'Включен 🟢' : 'Выключен 🔴';
           
           await ctx.reply(
             `${statusIcon} Статус бота: ${statusText}\n\n` +
             `Webkey работает корректно.\n` +
             `Данные аккаунта загружены успешно.`,
             Markup.keyboard([
-              [`Вкл/Выкл ${statusIcon}`],
+              [`${statusIcon}`],
               ['👤 Мой профиль', '⚙️ Настройки'],
               ['📋 Управление списками'],
             ]).resize()
@@ -694,7 +712,7 @@ ${examples[field]}
         
         const newActiveStatus = user.active;
           
-        const statusIcon = newActiveStatus ? '🟢' : '🔴';
+        const statusIcon = newActiveStatus ? 'Включен 🟢' : 'Выключен 🔴';
 
         await ctx.reply(
           '❌ Ошибка при проверке webkey\n\n' +
@@ -704,7 +722,7 @@ ${examples[field]}
           '• Проблемы с прокси\n\n' +
           'Попробуйте проверить настройки и повторите попытку.',
           Markup.keyboard([
-            [`Вкл/Выкл ${statusIcon}`],
+            [`${statusIcon}`],
             ['👤 Мой профиль', '⚙️ Настройки'],
             ['📋 Управление списками'],
           ]).resize()
@@ -761,13 +779,13 @@ ${examples[field]}
 
             const newActiveStatus = user.active;
           
-            const statusIcon = newActiveStatus ? '🟢' : '🔴';
+            const statusIcon = newActiveStatus ? 'Включен 🟢' : 'Выключен 🔴';
             
             await ctx.reply(
               '✅ Webkey успешно установлен и проверен!\n\n' +
               'Бот готов к работе.',
               Markup.keyboard([
-                [`Вкл/Выкл ${statusIcon}`],
+                [`${statusIcon}`],
                 ['👤 Мой профиль', '⚙️ Настройки'],
                 ['📋 Управление списками'],
               ]).resize()
@@ -851,7 +869,17 @@ ${examples[field]}
         case 'vol_5m':
         case 'vol_1h':
         case 'vol_24h':
+        case 'max_count_positions':
           updateData[field] = this.parseNumber(messageText);
+          break;
+        case 'max_diff':
+          updateData.max_diff = this.parseFloat(messageText);
+          break;
+        case 'stop_loss':
+          updateData.stop_loss = this.parseFloat(messageText);
+          break;
+        case 'take_profit':
+          updateData.take_profit = this.parseFloat(messageText);
           break;
         case 'proxy':
           updateData.proxy = messageText;

@@ -500,7 +500,7 @@ private async checkSymbolLists(userId: number, symbol: string, contract?: string
     if (positions?.data?.length > 0) {
       // Закрываем позицию
       const closeOrder = {
-        symbol: payload.symbol.replace('-', '_'),
+        symbol: payload.symbol + '_USDT' ,
         side: payload.direction === 'LONG' ? 2 : 4, // 2 - close long, 4 - close short
         openType: 1,
         type: 5, // market order
