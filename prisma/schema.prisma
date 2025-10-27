@@ -1,34 +1,63 @@
-// prisma/schema.prisma
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
   provider = "postgresql"
-  url      = "postgresql://postgres:Aa6081972@@localhost:5432/eqflorer?schema=public"
+  url      = "postgresql://postgres:admin@localhost:5432/eqflorer?schema=public"
 }
 
 model User {
-  id                Int      @id @default(autoincrement())
-  tg_id             String   @unique
-  active            Boolean  @default(true)
-  webkey            String
-  proxy             String?
-  leverage          Int
-  min_spread        Float
-  max_spread        Float?
-  value_in_position Float
-  mcap              Float
-  liquidity         Float
-  vol_5m            Float?
-  vol_1h            Float?
-  vol_24h           Float?
-  take_profit     Float?     
-  stop_loss       Float?       
-  max_count_positions Int? 
-  max_diff        Float? 
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  id                  Int      @id @default(autoincrement())
+  tg_id               String   @unique
+  active              Boolean  @default(true)
+  webkey              String
+  proxy               String?
+  leverage            Int
+  min_spread          Float
+  max_spread          Float?
+  value_in_position   Float
+  mcap                Float
+  liquidity           Float
+  vol_5m              Float?
+  vol_1h              Float?
+  vol_24h             Float?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  max_count_positions Int?
+  max_diff            Float?
+  stop_loss           Float?
+  take_profit         Float?
+
+  // Связи с списками
+  blacklist           Blacklist[]
+  whitelist           Whitelist[]
 
   @@map("users")
+}
+
+model Blacklist {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  symbol    String   // Например: "BTC", "ETH", "SOL"
+  contract  String?  // Адрес контракта токена (опционально)
+  network   String?  // Сеть: "eth", "bsc", "base" и т.д.
+  
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, symbol, contract]) // Один символ один раз для пользователя
+  @@map("blacklist")
+}
+
+model Whitelist {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  symbol    String   // Например: "BTC", "ETH", "SOL"
+  contract  String?  // Адрес контракта токена (опционально)
+  network   String?  // Сеть: "eth", "bsc", "base" и т.д.
+  
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, symbol, contract]) // Один символ один раз для пользователя
+  @@map("whitelist")
 }

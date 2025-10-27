@@ -219,12 +219,35 @@ private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<
 }
   private async openPositionForUser(user: any, payload: SpreadEventPayload) {
     await new Promise(resolve => setTimeout(resolve, 1000));
+    
+    let orderType = 5;
+    let entryPrice = null;
+
+    if (user.max_diff && user.max_diff > 0) {
+      orderType = 1;
+
+      const mexcPrice = payload.futurePrice;
+
+      if (payload.direction === 'LONG') {
+        entryPrice = mexcPrice * (1 + user.max_diff / 100)
+      } else {
+        entryPrice = mexcPrice * (1 - user.max_diff / 100)
+      }
+
+      const detail = await this.mexcService.getDetail(user.webkey, user.proxy, payload.symbol + '_USDT')
+      console.log("DETAIL123", detail)
+      entryPrice = this.fixPrice(entryPrice, detail.data[0].ps)
+
+      this.logger.log(`⚙️ Используется max_diff=${user.max_diff}%, entryPrice=${entryPrice}`);
+    }
+
 
     const orderData = {
       symbol: payload.symbol + '_USDT', // Форматируем символ для MEXC
       side: payload.direction === 'LONG' ? 1 : 3, // 1 - long, 3 - short
       openType: 1, // isolated
-      type: 5, // market order
+      type: orderType, 
+      price: entryPrice,
       vol: await this.calculatePositionSize(user, payload),
       leverage: user.leverage,
     };
@@ -323,7 +346,25 @@ private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<
   
       const closeVol = position.holdVol;
   
-      let tpPrice = avgPrice + (avgPrice * (user.take_profit / 100)) / leverage;
+      let tpPrice;
+
+      if (user.max_diff && user.max_diff > 0) {
+        const dexPrice = payload.spotPrice;
+
+        if (payload.direction === 'LONG') {
+          tpPrice = dexPrice * (1 - user.max_diff / 100)
+        } else {
+          tpPrice = dexPrice * (1 + user.max_diff / 100)
+        }
+
+        this.logger.log(`⚙️ Используется max_diff для TP: ${user.max_diff}%, dexPrice=${dexPrice}, tpPrice=${tpPrice}`);
+      } else if (user.take_profit) {
+        tpPrice = avgPrice + (avgPrice * (user.take_profit / 100 )) / leverage;
+        this.logger.log(`⚙️ Используется take_profit: ${user.take_profit}%`);
+      } else {
+        this.logger.log(`⚠️ Не установлены max_diff или take_profit, TP не выставляется`);
+        return;
+      }
   
       // Определяем сторону закрытия (4 = Close Long, 2 = Close Short)
       const closeSide = payload.direction === 'LONG' ? 4 : 2;
