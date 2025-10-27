@@ -4,7 +4,7 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = "postgresql://postgres:admin@localhost:5432/eqflorer?schema=public"
+  url      = "postgresql://postgres:Aa6081972@@localhost:5432/eqflorer?schema=public"
 }
 
 model User {

@@ -60,12 +60,19 @@ export class PositionWsConsumer implements OnModuleInit {
   }
 
 private async processUserSpread(user: any, payload: SpreadEventPayload) {
-  // ВНЕ замка — дешёвые фильтры (спред/ликвидность/объёмы)
+  // Проверка белых/черных списков - самый первый фильтр
+  const symbolCheck = await this.checkSymbolLists(user.id, payload.symbol, payload.contract, payload.network);
+  if (!symbolCheck.allowed) {
+      this.logger.log(`⛔️ Символ ${payload.symbol} не разрешен для ${user.tg_id}: ${symbolCheck.reason}`);
+      return;
+  }
+
+  // Остальные дешёвые фильтры (спред/ликвидность/объёмы)
   const baseOk = await this.checkUserFilters(user, payload);
   if (!baseOk) return;
 
   if (payload.event === 'SPREAD_ALERT') {
-    const lockKey = `open:user:${user.id}`; // <<< ГЛАВНОЕ: замок на пользователя
+    const lockKey = `open:user:${user.id}`;
     await this.lock.withLock(lockKey, async () => {
       // ДОП. проверка лимита уже внутри замка с учётом "в процессе"
       const ok = await this.recheckMaxPositionsWithPending(user);
@@ -183,39 +190,71 @@ private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<
         }
     }
 
-
-    if (user.max_count_positions !== null && user.max_count_positions >= 0) {
-        try {
-
-            if (user.max_count_positions === 0) {
-                this.logger.log(`❌ Достигнут лимит позиций: ${user.max_count_positions}/${user.max_count_positions}`);
-                return false;
-            }
-            await new Promise(resolve => setTimeout(resolve, 3000));
-            const openPositions = await this.mexcService.getOpenPositions(
-                user.webkey,
-                user.proxy
-            );
-            
-            const count_positions = openPositions?.data?.length || 0;
-            
-            this.logger.log(`📊 Открытые позиции: ${count_positions}, Максимум: ${user.max_count_positions}`);
-            
-            if (count_positions >= user.max_count_positions) {
-                this.logger.log(`❌ Достигнут лимит позиций: ${count_positions}/${user.max_count_positions}`);
-                return false;
-            }
-            
-            this.logger.log(`✅ Лимит позиций не превышен: ${count_positions}/${user.max_count_positions}`);
-            
-        } catch (error) {
-            this.logger.error(`❌ Ошибка при проверке открытых позиций для ${user.tg_id}:`, error.message);
-            this.logger.log(`⚠️ Пропускаем проверку лимита позиций из-за ошибки API`);
-        }
-    }
-
     this.logger.log(`✅ Фильтры пройдены для ${user.tg_id}`);
     return true;
+}
+
+/**
+ * Проверяет символ по белым и черным спискам пользователя
+ */
+private async checkSymbolLists(userId: number, symbol: string, contract?: string, network?: string): Promise<{ allowed: boolean; reason?: string }> {
+    try {
+        // Сначала проверяем черный список - имеет высший приоритет
+        const blacklisted = await this.prisma.blacklist.findFirst({
+            where: {
+                userId: userId,
+                OR: [
+                    // Проверка по символу
+                    { symbol: symbol.toUpperCase() },
+                    // Если есть контракт, проверяем и по нему
+                    ...(contract ? [{ contract: contract.toLowerCase() }] : [])
+                ]
+            }
+        });
+
+        if (blacklisted) {
+            return { 
+                allowed: false, 
+                reason: `символ ${symbol} находится в черном списке` 
+            };
+        }
+
+        // Проверяем, есть ли у пользователя белый список
+        const hasWhitelist = await this.prisma.whitelist.findFirst({
+            where: { userId: userId }
+        });
+
+        // Если белый список существует, проверяем вхождение символа
+        if (hasWhitelist) {
+            const whitelisted = await this.prisma.whitelist.findFirst({
+                where: {
+                    userId: userId,
+                    OR: [
+                        // Проверка по символу
+                        { symbol: symbol.toUpperCase() },
+                        // Если есть контракт, проверяем и по нему
+                        ...(contract ? [{ contract: contract.toLowerCase() }] : [])
+                    ]
+                }
+            });
+
+            if (!whitelisted) {
+                return { 
+                    allowed: false, 
+                    reason: `символ ${symbol} отсутствует в белом списке` 
+                };
+            }
+        }
+
+        return { allowed: true };
+    } catch (error) {
+        this.logger.error(`Ошибка проверки списков для пользователя ${userId}:`, error);
+        // В случае ошибки лучше не пропускать символ для безопасности
+        return { 
+            allowed: false, 
+            reason: 'ошибка проверки списков' 
+        };
+    }
 }
   private async openPositionForUser(user: any, payload: SpreadEventPayload) {
     await new Promise(resolve => setTimeout(resolve, 1000));

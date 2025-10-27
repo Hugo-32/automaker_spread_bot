@@ -5,11 +5,13 @@ import { Telegraf, Markup, Context, session } from 'telegraf';
 import { Update } from 'telegraf/types';
 import { UsersService } from '../users/users.service';
 import { UpdateUserDto } from '../dto/update-user.dto';
-
+import { PrismaService } from '../../prisma/prisma.service';
 
 interface MySession {
   action?: string;
   tempData?: any;
+  listType?: 'blacklist' | 'whitelist';
+  currentPage?: number;
 }
 
 interface MyContext<U extends Update = Update> extends Context<U> {
@@ -25,6 +27,7 @@ export class TelegramUIService implements OnModuleInit {
   constructor(
     private configService: ConfigService,
     private usersService: UsersService,
+    private prisma: PrismaService,
   ) {
     this.uiBotToken = this.configService.get<string>('TELEGRAM_UI_BOT_TOKEN');
     
@@ -60,6 +63,15 @@ export class TelegramUIService implements OnModuleInit {
     
     // Редактирование данных
     this.bot.action('edit_profile', this.handleEditProfile.bind(this));
+    
+    // Управление списками
+    this.bot.action('manage_lists', this.handleManageLists.bind(this));
+    this.bot.action('view_blacklist', this.handleViewBlacklist.bind(this));
+    this.bot.action('view_whitelist', this.handleViewWhitelist.bind(this));
+    this.bot.action('add_to_blacklist', this.handleAddToBlacklist.bind(this));
+    this.bot.action('add_to_whitelist', this.handleAddToWhitelist.bind(this));
+    this.bot.action(/remove_from_(blacklist|whitelist)_(\d+)/, this.handleRemoveFromList.bind(this));
+    this.bot.action(/list_(blacklist|whitelist)_page_(\d+)/, this.handleListPage.bind(this));
     
     // Обработчики для каждого поля
     this.bot.action(/edit_(.+)/, this.handleEditField.bind(this));
@@ -104,6 +116,7 @@ export class TelegramUIService implements OnModuleInit {
     const menu = Markup.keyboard([
         ['Статус'],
       ['👤 Мой профиль', '⚙️ Настройки'],
+      ['📋 Управление списками'],
     ]).resize();
 
     await ctx.reply(
@@ -132,6 +145,15 @@ export class TelegramUIService implements OnModuleInit {
         await ctx.reply('❌ Профиль не найден. Пожалуйста, зарегистрируйтесь через веб-интерфейс или обратитесь к администратору.');
         return;
       }
+
+      // Получаем статистику по спискам
+      const blacklistCount = await this.prisma.blacklist.count({
+        where: { userId: user.id }
+      });
+      
+      const whitelistCount = await this.prisma.whitelist.count({
+        where: { userId: user.id }
+      });
   
       // Функция для экранирования Markdown символов
       const escapeMarkdown = (text: string | number | null | undefined): string => {
@@ -140,28 +162,33 @@ export class TelegramUIService implements OnModuleInit {
       };
   
       const profileText = `
-  👤 *Ваш профиль EQFLORER*
-  
-  📱 *Telegram ID:* ${escapeMarkdown(user.tg_id)}
-  ⚡ *Плечо:* ${escapeMarkdown(user.leverage)}x
-  📈 *Мин\\. спред:* ${escapeMarkdown(user.min_spread)}%
-  📉 *Макс\\. спред:* ${escapeMarkdown(user.max_spread)}
-  💰 *Позиция:* $${escapeMarkdown(user.value_in_position)}
-  🏢 *MCAP:* $${escapeMarkdown(user.mcap.toLocaleString())}
-  💧 *Ликвидность:* $${escapeMarkdown(user.liquidity.toLocaleString())}
-  
-  📊 *Объемы:*
-  \\- 5м: ${user.vol_5m ? `$${escapeMarkdown(user.vol_5m.toLocaleString())}` : 'не установлен'}
-  \\- 1ч: ${user.vol_1h ? `$${escapeMarkdown(user.vol_1h.toLocaleString())}` : 'не установлен'}
-  \\- 24ч: ${user.vol_24h ? `$${escapeMarkdown(user.vol_24h.toLocaleString())}` : 'не установлен'}
-  
-  🔄 *Прокси:* ${escapeMarkdown(user.proxy)}
-  
-  *Обновлено:* ${escapeMarkdown(user.updatedAt.toLocaleString('ru-RU'))}
+👤 *Ваш профиль EQFLORER*
+
+📱 *Telegram ID:* ${escapeMarkdown(user.tg_id)}
+⚡ *Плечо:* ${escapeMarkdown(user.leverage)}x
+📈 *Мин\\. спред:* ${escapeMarkdown(user.min_spread)}%
+📉 *Макс\\. спред:* ${escapeMarkdown(user.max_spread)}
+💰 *Позиция:* $${escapeMarkdown(user.value_in_position)}
+🏢 *MCAP:* $${escapeMarkdown(user.mcap.toLocaleString())}
+💧 *Ликвидность:* $${escapeMarkdown(user.liquidity.toLocaleString())}
+
+📊 *Объемы:*
+\\- 5м: ${user.vol_5m ? `$${escapeMarkdown(user.vol_5m.toLocaleString())}` : 'не установлен'}
+\\- 1ч: ${user.vol_1h ? `$${escapeMarkdown(user.vol_1h.toLocaleString())}` : 'не установлен'}
+\\- 24ч: ${user.vol_24h ? `$${escapeMarkdown(user.vol_24h.toLocaleString())}` : 'не установлен'}
+
+🔄 *Прокси:* ${escapeMarkdown(user.proxy)}
+
+📋 *Списки:*
+\\- 🚫 Черный список: ${blacklistCount} символов
+\\- ✅ Белый список: ${whitelistCount} символов
+
+*Обновлено:* ${escapeMarkdown(user.updatedAt.toLocaleString('ru-RU'))}
       `.trim();
   
       const buttons = Markup.inlineKeyboard([
         [Markup.button.callback('✏️ Редактировать настройки', 'edit_profile')],
+        [Markup.button.callback('📋 Управление списками', 'manage_lists')],
         [Markup.button.callback('📊 Обновить данные', 'update_stats')],
         [Markup.button.callback('🏠 Главное меню', 'main_menu')]
       ]);
@@ -180,6 +207,320 @@ export class TelegramUIService implements OnModuleInit {
     }
   }
 
+  async handleManageLists(ctx: MyContext) {
+    const tgId = ctx.from?.id.toString();
+    if (!tgId) {
+      await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+      return;
+    }
+
+    try {
+      const user = await this.usersService.findByTgId(tgId);
+      
+      const blacklistCount = await this.prisma.blacklist.count({
+        where: { userId: user.id }
+      });
+      
+      const whitelistCount = await this.prisma.whitelist.count({
+        where: { userId: user.id }
+      });
+
+      const message = `
+📋 *Управление списками EQFLORER*
+
+🚫 *Черный список:* ${blacklistCount} символов
+✅ *Белый список:* ${whitelistCount} символов
+
+*Логика работы:*
+• 🚫 Черный список — блокирует указанные символы
+• ✅ Белый список — разрешает ТОЛЬКО указанные символы
+• Если белый список пустой — разрешены все символы (кроме черного списка)
+
+Выберите действие:
+      `.trim();
+
+      const buttons = Markup.inlineKeyboard([
+        [Markup.button.callback('🚫 Просмотреть черный список', 'view_blacklist')],
+        [Markup.button.callback('✅ Просмотреть белый список', 'view_whitelist')],
+        [Markup.button.callback('➕ Добавить в черный список', 'add_to_blacklist')],
+        [Markup.button.callback('➕ Добавить в белый список', 'add_to_whitelist')],
+        [Markup.button.callback('🔙 Назад к профилю', 'view_profile')],
+        [Markup.button.callback('🏠 Главное меню', 'main_menu')]
+      ]);
+
+      if (ctx.callbackQuery) {
+        await ctx.editMessageText(message, { 
+          parse_mode: 'Markdown' as const,
+          ...buttons 
+        });
+      } else {
+        await ctx.replyWithMarkdown(message, buttons);
+      }
+    } catch (error) {
+      this.logger.error('Error managing lists:', error);
+      await ctx.reply('❌ Ошибка при загрузке списков');
+    }
+  }
+
+  async handleViewBlacklist(ctx: MyContext) {
+    await this.showList(ctx, 'blacklist', 0);
+  }
+
+  async handleViewWhitelist(ctx: MyContext) {
+    await this.showList(ctx, 'whitelist', 0);
+  }
+
+  private async showList(ctx: MyContext, listType: 'blacklist' | 'whitelist', page: number = 0) {
+    const tgId = ctx.from?.id.toString();
+    if (!tgId) {
+      await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+      return;
+    }
+
+    try {
+      const user = await this.usersService.findByTgId(tgId);
+      const pageSize = 10;
+      
+      // Используем явные вызовы вместо динамического доступа
+      let items: any[];
+      let totalCount: number;
+
+      if (listType === 'blacklist') {
+        items = await this.prisma.blacklist.findMany({
+          where: { userId: user.id },
+          skip: page * pageSize,
+          take: pageSize,
+          orderBy: { symbol: 'asc' }
+        });
+        totalCount = await this.prisma.blacklist.count({
+          where: { userId: user.id }
+        });
+      } else {
+        items = await this.prisma.whitelist.findMany({
+          where: { userId: user.id },
+          skip: page * pageSize,
+          take: pageSize,
+          orderBy: { symbol: 'asc' }
+        });
+        totalCount = await this.prisma.whitelist.count({
+          where: { userId: user.id }
+        });
+      }
+
+      const totalPages = Math.ceil(totalCount / pageSize);
+
+      const listTitle = listType === 'blacklist' ? '🚫 Черный список' : '✅ Белый список';
+      const listIcon = listType === 'blacklist' ? '🚫' : '✅';
+
+      let message = `${listTitle} (${totalCount} символов)\n\n`;
+
+      if (items.length === 0) {
+        message += 'Список пуст\n';
+      } else {
+        items.forEach((item, index) => {
+          const num = page * pageSize + index + 1;
+          message += `${num}. ${listIcon} *${item.symbol}*`;
+          if (item.contract) {
+            message += `\n   📝 Контракт: \`${item.contract}\``;
+          }
+          if (item.network) {
+            message += `\n   🌐 Сеть: ${item.network}`;
+          }
+          message += `\n   🗑️ Удалить: /remove_${listType}_${item.id}\n\n`;
+        });
+      }
+
+      // Создаем кнопки пагинации
+      const buttons = [];
+      
+      // Кнопки удаления для каждого элемента
+      items.forEach(item => {
+        buttons.push([
+          Markup.button.callback(
+            `🗑️ Удалить ${item.symbol}`,
+            `remove_from_${listType}_${item.id}`
+          )
+        ]);
+      });
+
+      // Кнопки пагинации
+      const paginationButtons = [];
+      if (page > 0) {
+        paginationButtons.push(
+          Markup.button.callback('⬅️ Назад', `list_${listType}_page_${page - 1}`)
+        );
+      }
+      if (page < totalPages - 1) {
+        paginationButtons.push(
+          Markup.button.callback('Вперед ➡️', `list_${listType}_page_${page + 1}`)
+        );
+      }
+      
+      if (paginationButtons.length > 0) {
+        buttons.push(paginationButtons);
+      }
+
+      buttons.push([
+        Markup.button.callback('➕ Добавить символ', `add_to_${listType}`),
+        Markup.button.callback('🔙 Назад к спискам', 'manage_lists')
+      ]);
+
+      const keyboard = Markup.inlineKeyboard(buttons);
+
+      if (ctx.callbackQuery) {
+        await ctx.editMessageText(message, { 
+          parse_mode: 'Markdown' as const,
+          ...keyboard 
+        });
+      } else {
+        await ctx.replyWithMarkdown(message, keyboard);
+      }
+    } catch (error) {
+      this.logger.error(`Error showing ${listType}:`, error);
+      await ctx.reply('❌ Ошибка при загрузке списка');
+    }
+  }
+
+  async handleListPage(ctx: MyContext) {
+    if (!ctx.callbackQuery || !('data' in ctx.callbackQuery)) {
+      await ctx.reply('❌ Ошибка обработки запроса');
+      return;
+    }
+
+    const match = ctx.callbackQuery.data.match(/list_(blacklist|whitelist)_page_(\d+)/);
+    if (!match) {
+      await ctx.reply('❌ Неизвестное действие');
+      return;
+    }
+
+    const listType = match[1] as 'blacklist' | 'whitelist';
+    const page = parseInt(match[2]);
+    
+    await this.showList(ctx, listType, page);
+  }
+
+  async handleAddToBlacklist(ctx: MyContext) {
+    ctx.session.action = 'adding_blacklist';
+    ctx.session.listType = 'blacklist';
+    
+    await this.showAddSymbolPrompt(ctx);
+  }
+
+  async handleAddToWhitelist(ctx: MyContext) {
+    ctx.session.action = 'adding_whitelist';
+    ctx.session.listType = 'whitelist';
+    
+    await this.showAddSymbolPrompt(ctx);
+  }
+
+  private async showAddSymbolPrompt(ctx: MyContext) {
+    const listType = ctx.session.listType;
+    const listName = listType === 'blacklist' ? 'черный список' : 'белый список';
+    const listIcon = listType === 'blacklist' ? '🚫' : '✅';
+
+    const message = `
+${listIcon} *Добавление символа в ${listName}*
+
+Введите данные в формате:
+\`СИМВОЛ [КОНТРАКТ] [СЕТЬ]\`
+
+*Примеры:*
+• \`BTC\` - только символ
+• \`ETH 0x742d35Cc... eth\` - символ + контракт + сеть
+• \`SOL So1111... solana\` - символ + контракт + сеть
+
+*Поля:*
+• *СИМВОЛ* - обязательный (BTC, ETH, SOL...)
+• *КОНТРАКТ* - опционально (адрес контракта)
+• *СЕТЬ* - опционально (eth, bsc, base, solana...)
+    `.trim();
+
+    const buttons = Markup.inlineKeyboard([
+      [Markup.button.callback('❌ Отмена', 'manage_lists')]
+    ]);
+
+    if (ctx.callbackQuery) {
+      await ctx.editMessageText(message, { 
+        parse_mode: 'Markdown' as const,
+        ...buttons 
+      });
+    } else {
+      await ctx.replyWithMarkdown(message, buttons);
+    }
+  }
+
+  async handleRemoveFromList(ctx: MyContext) {
+    if (!ctx.callbackQuery || !('data' in ctx.callbackQuery)) {
+      await ctx.reply('❌ Ошибка обработки запроса');
+      return;
+    }
+
+    const match = ctx.callbackQuery.data.match(/remove_from_(blacklist|whitelist)_(\d+)/);
+    if (!match) {
+      await ctx.reply('❌ Неизвестное действие');
+      return;
+    }
+
+    const listType = match[1] as 'blacklist' | 'whitelist';
+    const itemId = parseInt(match[2]);
+
+    try {
+      const tgId = ctx.from?.id.toString();
+      if (!tgId) {
+        await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+        return;
+      }
+
+      const user = await this.usersService.findByTgId(tgId);
+      
+      // Проверяем, что запись принадлежит пользователю
+      let item: any;
+      if (listType === 'blacklist') {
+        item = await this.prisma.blacklist.findFirst({
+          where: { 
+            id: itemId,
+            userId: user.id 
+          }
+        });
+      } else {
+        item = await this.prisma.whitelist.findFirst({
+          where: { 
+            id: itemId,
+            userId: user.id 
+          }
+        });
+      }
+
+      if (!item) {
+        await ctx.reply('❌ Запись не найдена или у вас нет прав для её удаления');
+        return;
+      }
+
+      // Удаляем запись
+      if (listType === 'blacklist') {
+        await this.prisma.blacklist.delete({
+          where: { id: itemId }
+        });
+      } else {
+        await this.prisma.whitelist.delete({
+          where: { id: itemId }
+        });
+      }
+
+      await ctx.answerCbQuery(`✅ Символ ${item.symbol} удален из ${listType === 'blacklist' ? 'черного списка' : 'белого списка'}`);
+      
+      // Возвращаемся к просмотру списка
+      if (listType === 'blacklist') {
+        await this.handleViewBlacklist(ctx);
+      } else {
+        await this.handleViewWhitelist(ctx);
+      }
+    } catch (error) {
+      this.logger.error(`Error removing from ${listType}:`, error);
+      await ctx.answerCbQuery('❌ Ошибка при удалении');
+    }
+  }
+
   async handleEditProfile(ctx: MyContext) {
     const buttons = Markup.inlineKeyboard([
       [Markup.button.callback('⚡ Плечо', 'edit_leverage')],
@@ -192,13 +533,12 @@ export class TelegramUIService implements OnModuleInit {
       [Markup.button.callback('📊 Объем 1ч', 'edit_vol_1h')],
       [Markup.button.callback('📊 Объем 24ч', 'edit_vol_24h')],
       [Markup.button.callback('🔄 Прокси', 'edit_proxy')],
+      [Markup.button.callback('📋 Управление списками', 'manage_lists')],
       [Markup.button.callback('🔙 Назад к профилю', 'view_profile')],
       [Markup.button.callback('🏠 Главное меню', 'main_menu')]
     ]);
   
-    // Проверяем, можем ли мы редактировать сообщение
     if (ctx.callbackQuery) {
-      // Это callback query - можем редактировать
       await ctx.editMessageText(
         '⚙️ *Редактирование настроек EQFLORER*\n\nВыберите параметр для изменения:',
         { 
@@ -207,7 +547,6 @@ export class TelegramUIService implements OnModuleInit {
         }
       );
     } else {
-      // Это обычное сообщение - отправляем новое
       await ctx.reply(
         '⚙️ *Редактирование настроек EQFLORER*\n\nВыберите параметр для изменения:',
         { 
@@ -219,7 +558,6 @@ export class TelegramUIService implements OnModuleInit {
   }
 
   async handleEditField(ctx: MyContext) {
-    // Исправляем доступ к match через callbackQuery
     if (!ctx.callbackQuery || !('data' in ctx.callbackQuery)) {
       await ctx.reply('❌ Ошибка обработки запроса');
       return;
@@ -279,12 +617,17 @@ ${examples[field]}
   }
 
   async handleTextInput(ctx: MyContext) {
-    // Проверяем, что сообщение содержит текст
     if (!('text' in ctx.message)) {
       return;
     }
 
     const messageText = ctx.message.text;
+
+    // Обработка добавления в списки
+    if (ctx.session.action?.startsWith('adding_')) {
+      await this.handleAddSymbolInput(ctx, messageText);
+      return;
+    }
 
     if (!ctx.session.action) {
       // Обработка обычных сообщений
@@ -292,6 +635,8 @@ ${examples[field]}
         await this.handleViewProfile(ctx);
       } else if (messageText === '⚙️ Настройки') {
         await this.handleEditProfile(ctx);
+      } else if (messageText === '📋 Управление списками') {
+        await this.handleManageLists(ctx);
       } else if (messageText === '📱 Меню') {
         await this.showMainMenu(ctx);
       }
@@ -349,8 +694,90 @@ ${examples[field]}
     }
   }
 
+  private async handleAddSymbolInput(ctx: MyContext, messageText: string) {
+    try {
+      const tgId = ctx.from?.id.toString();
+      if (!tgId) {
+        await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+        return;
+      }
+
+      const user = await this.usersService.findByTgId(tgId);
+      const listType = ctx.session.listType;
+      
+      // Парсим ввод пользователя
+      const parts = messageText.trim().split(/\s+/);
+      if (parts.length < 1) {
+        throw new Error('Необходимо указать хотя бы символ');
+      }
+
+      const symbol = parts[0].toUpperCase();
+      const contract = parts[1] || null;
+      const network = parts[2] || null;
+
+      // Проверяем, существует ли уже такая запись
+      let existing: any;
+      if (listType === 'blacklist') {
+        existing = await this.prisma.blacklist.findFirst({
+          where: {
+            userId: user.id,
+            symbol: symbol,
+            contract: contract || null,
+          }
+        });
+      } else {
+        existing = await this.prisma.whitelist.findFirst({
+          where: {
+            userId: user.id,
+            symbol: symbol,
+            contract: contract || null,
+          }
+        });
+      }
+
+      if (existing) {
+        throw new Error('Этот символ уже есть в списке');
+      }
+
+      // Добавляем в список
+      if (listType === 'blacklist') {
+        await this.prisma.blacklist.create({
+          data: {
+            userId: user.id,
+            symbol: symbol,
+            contract: contract,
+            network: network,
+          }
+        });
+      } else {
+        await this.prisma.whitelist.create({
+          data: {
+            userId: user.id,
+            symbol: symbol,
+            contract: contract,
+            network: network,
+          }
+        });
+      }
+
+      ctx.session.action = undefined;
+      ctx.session.listType = undefined;
+
+      const listName = listType === 'blacklist' ? 'черный список' : 'белый список';
+      await ctx.reply(`✅ Символ ${symbol} успешно добавлен в ${listName}!`);
+      
+      // Возвращаемся к управлению списками
+      await this.handleManageLists(ctx);
+      
+    } catch (error) {
+      this.logger.error(`Error adding symbol to list:`, error);
+      await ctx.reply(`❌ Ошибка при добавлении: ${error.message}\n\nПопробуйте снова:`);
+    }
+  }
+
   async handleCancel(ctx: MyContext) {
     ctx.session.action = undefined;
+    ctx.session.listType = undefined;
     await this.handleEditProfile(ctx);
   }
 
