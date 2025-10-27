@@ -359,7 +359,7 @@ private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<
     try {
       // Получаем открытые ордера для изменения Stop Loss
       const slPositions = await this.mexcService.getOpenPositions(webKey, proxyConfig, symbol);
-  
+      console.log("payload",payload)
       let order;
   
       if (slPositions?.data && Array.isArray(slPositions.data)) {
@@ -379,15 +379,16 @@ private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<
       if (order) {
         // Рассчитываем цену Stop Loss
         const slPriceChange = avgPrice - (avgPrice * (user.stop_loss / 100)) / leverage;
-  
+        console.log("ORDER DATA -",order)
         const slObj = {
-          orderId: order.id,
+          positionId: order.positionId,
           stopLossPrice: this.fixPrice(slPriceChange, detail.data[0].ps),
-          stopLossVolume: order.stopLossVol,
-          stopLossReverse: order.stopLossReverse,
-          lossTrend: order.lossTrend,
+          stopLossVolume: order.holdVol,
+          lossTrend: payload.direction === "LONG"? "1":"2",
+          stopLossReverse: "2",
+          volType:"2"
         };
-  
+        
         this.logger.log(`🛑 Установка Stop Loss для ${user.tg_id}:`, slObj);
         
         // Здесь нужно вызвать метод для изменения Stop Loss

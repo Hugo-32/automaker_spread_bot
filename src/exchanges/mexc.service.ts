@@ -347,7 +347,7 @@ export class MexcService {
   
         const response = await firstValueFrom(
           this.httpService.post(
-            'https://futures.mexc.com/api/v1/private/stoporder/change_plan_order',
+            'https://futures.mexc.com/api/v1/private/stoporder/place/v2',
             obj,
             {
               headers: getRandomHeaders(web_key, sign),
