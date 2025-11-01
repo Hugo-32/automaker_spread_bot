@@ -637,9 +637,9 @@ export class DexScreenerService implements OnModuleInit {
           ts: mexcToken.ts,
           dexId: dexToken?.dexId || null,
           symbol:
+            mexcToken.coin ??
             dexToken?.baseToken?.symbol ??
-            dexToken?.quoteToken?.symbol ??
-            mexcToken.coin,
+            dexToken?.quoteToken?.symbol,
           priceUsd: dexToken.priceUsd,
           spotPrice: spotPrice,
           futurePriceNum: futurePrice,

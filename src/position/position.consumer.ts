@@ -12,7 +12,8 @@ export class PositionWsConsumer implements OnModuleInit {
   private readonly logger = new Logger(PositionWsConsumer.name);
   private readonly pendingOpen = new Map<number, number>(); // userId -> кол-во "в процессе"
   private readonly uiBotToken: string;
-  
+  private readonly webkeyValidationCache = new Map<number, { isValid: boolean; timestamp: number }>();
+  private readonly WEBKEY_CACHE_TTL = 3 * 60 * 1000; 
 
   constructor(
     private readonly mexcService: MexcService,
@@ -105,6 +106,27 @@ private async sendMessage(message: string, chatId: string): Promise<number | nul
 }
 
 private async processUserSpread(user: any, payload: SpreadEventPayload) {
+  const webkeyValid = await this.validateWebkey(user);
+  if (!webkeyValid) {
+    this.logger.log(`⛔️ Webkey невалидный для ${user.tg_id}`);
+
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: { active: false }
+    });
+
+    this.invalidateWebkeyCache(user.id);
+
+    if (user.tg_id) {
+      await this.sendMessage(
+        `⚠️ Ваш webkey больше не валиден. Бот был автоматически остановлен.\n\n` +
+        `Пожалуйста, обновите webkey.`,
+        user.tg_id
+      );
+    }
+    return; 
+  }
+
   // Проверка белых/черных списков - самый первый фильтр
   const symbolCheck = await this.checkSymbolLists(user.id, payload.symbol, payload.contract, payload.network);
   if (!symbolCheck.allowed) {
@@ -301,6 +323,54 @@ private async checkSymbolLists(userId: number, symbol: string, contract?: string
         };
     }
 }
+
+private async validateWebkey(user: any): Promise<boolean> {
+  try {
+    if (!user.webkey || user.webkey.trim() === '') {
+      return false;
+    }
+
+    // Проверяем кеш
+    const cached = this.webkeyValidationCache.get(user.id);
+    const now = Date.now();
+    
+    if (cached && (now - cached.timestamp) < this.WEBKEY_CACHE_TTL) {
+      // Используем кешированное значение
+      return cached.isValid;
+    }
+
+    // Если кеш устарел или отсутствует - проверяем webkey
+    const userInfo = await this.mexcService.getInfoUser(user.webkey, user.proxy);
+    
+    // Проверяем код ответа - если не 0, webkey невалидный
+    const isValid = userInfo && userInfo.code === 0;
+    
+    // Сохраняем в кеш
+    this.webkeyValidationCache.set(user.id, {
+      isValid,
+      timestamp: now
+    });
+    
+    return isValid;
+  } catch (error) {
+    this.logger.error(`Ошибка проверки webkey для ${user.tg_id}:`, error.message);
+    
+    // При ошибке проверяем кеш - если недавно был валидный, используем его
+    const cached = this.webkeyValidationCache.get(user.id);
+    if (cached && (Date.now() - cached.timestamp) < this.WEBKEY_CACHE_TTL) {
+      return cached.isValid;
+    }
+    
+    return false;
+  }
+}
+
+// Добавьте метод для очистки кеша при обновлении webkey
+invalidateWebkeyCache(userId: number) {
+  this.webkeyValidationCache.delete(userId);
+  this.logger.log(`Кеш webkey очищен для пользователя ${userId}`);
+}
+
   private async openPositionForUser(user: any, payload: SpreadEventPayload) {
     
     let orderType = 5;

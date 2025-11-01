@@ -7,6 +7,7 @@ import { UsersService } from '../users/users.service';
 import { UpdateUserDto } from '../dto/update-user.dto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { MexcService } from '../exchanges/mexc.service';
+import { PositionWsConsumer } from '../position/position.consumer';
 
 interface MySession {
   action?: string;
@@ -30,6 +31,7 @@ export class TelegramUIService implements OnModuleInit {
     private usersService: UsersService,
     private prisma: PrismaService,
     private mexcService: MexcService,
+    private positionWsConsumer: PositionWsConsumer,
   ) {
     this.uiBotToken = this.configService.get<string>('TELEGRAM_UI_BOT_TOKEN');
     
@@ -661,10 +663,25 @@ ${examples[field]}
       await ctx.reply('❌ Не удалось определить ваш Telegram ID');
       return;
     }
-
+  
     try {
       const user = await this.usersService.findByTgId(tgId);
       
+      // Если пользователь активен и пытается выключить - просто выключаем
+      if (user.active) {
+        await this.usersService.update(user.id, { active: false });
+        await ctx.reply(
+          '✅ Бот выключен 🔴\n\nБот был успешно остановлен.',
+          Markup.keyboard([
+            ['Выключен 🔴'],
+            ['👤 Мой профиль', '⚙️ Настройки'],
+            ['📋 Управление списками'],
+          ]).resize()
+        );
+        return;
+      }
+      
+      // Если пользователь неактивен и пытается включить - проверяем webkey
       // Проверяем, установлен ли webkey
       if (!user.webkey || user.webkey.trim() === '') {
         await ctx.reply(
@@ -677,56 +694,43 @@ ${examples[field]}
         ctx.session.action = 'setting_webkey';
         return;
       }
-
+  
       // Если webkey есть, проверяем его работоспособность
       await ctx.reply('🔄 Проверяю работоспособность webkey...');
       
       try {
-        // Используем метод getInfoUser для проверки webkey
         const userInfo = await this.mexcService.getInfoUser(user.webkey, user.proxy);
         
         if (userInfo && userInfo.code === 0) {
-          // Webkey работает, переключаем статус
-          const newActiveStatus = !user.active;
-          
-          await this.usersService.update(user.id, { active: newActiveStatus });
-          
-          const statusText = newActiveStatus ? '✅ Включен' : '❌ Выключен';
-          const statusIcon = newActiveStatus ? 'Включен 🟢' : 'Выключен 🔴';
+          // Webkey работает, включаем бота
+          await this.usersService.update(user.id, { active: true });
           
           await ctx.reply(
-            `${statusIcon} Статус бота: ${statusText}\n\n` +
+            '✅ Бот включен 🟢\n\n' +
             `Webkey работает корректно.\n` +
             `Данные аккаунта загружены успешно.`,
             Markup.keyboard([
-              [`${statusIcon}`],
+              ['Включен 🟢'],
               ['👤 Мой профиль', '⚙️ Настройки'],
               ['📋 Управление списками'],
             ]).resize()
           );
         } else {
-          throw new Error('Неверный ответ от API');
+          throw new Error('Неверный webkey');
         }
       } catch (error) {
         this.logger.error(`Ошибка при проверке webkey:`, error);
         
-        const newActiveStatus = user.active;
-          
-        const statusIcon = newActiveStatus ? 'Включен 🟢' : 'Выключен 🔴';
-
+        // Если webkey невалидный - предлагаем ввести новый прямо здесь
         await ctx.reply(
-          '❌ Ошибка при проверке webkey\n\n' +
-          'Возможные причины:\n' +
-          '• Неверный webkey\n' +
-          '• Проблемы с сетью\n' +
-          '• Проблемы с прокси\n\n' +
-          'Попробуйте проверить настройки и повторите попытку.',
-          Markup.keyboard([
-            [`${statusIcon}`],
-            ['👤 Мой профиль', '⚙️ Настройки'],
-            ['📋 Управление списками'],
-          ]).resize()
+          '❌ Ваш webkey невалиден или истек\n\n' +
+          'Для работы бота необходимо установить рабочий webkey.\n' +
+          'Пожалуйста, введите новый webkey:',
+          Markup.keyboard([['❌ Отмена']]).resize()
         );
+        
+        // Устанавливаем действие для ввода webkey
+        ctx.session.action = 'setting_webkey';
       }
       
     } catch (error) {
@@ -774,6 +778,9 @@ ${examples[field]}
           if (userInfo && userInfo.code === 0) {
             // Webkey прошел проверку - только теперь сохраняем в БД
             await this.usersService.update(user.id, { webkey });
+            
+            // Очищаем кеш валидации webkey для мгновенного эффекта
+            this.positionWsConsumer.invalidateWebkeyCache(user.id);
             
             ctx.session.action = undefined;
 
