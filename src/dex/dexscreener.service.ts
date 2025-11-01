@@ -56,7 +56,7 @@ export class DexScreenerService implements OnModuleInit {
     
     this.intervalId = setInterval(() => {
       this.processSpreadCheck();
-    }, 10000);
+    }, 7000);
 
     this.logger.log('Запущен интервальный мониторинг спреда (10 секунд)');
   }

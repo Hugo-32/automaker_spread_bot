@@ -329,7 +329,7 @@ private async checkSymbolLists(userId: number, symbol: string, contract?: string
       symbol: payload.symbol + '_USDT', // Форматируем символ для MEXC
       side: payload.direction === 'LONG' ? 1 : 3, // 1 - long, 3 - short
       openType: 1, // isolated
-      type: orderType, 
+      type: 3, 
       price: entryPrice,
       vol: await this.calculatePositionSize(user, payload),
       leverage: user.leverage,
@@ -497,13 +497,14 @@ private async setTakeProfit(user: any, payload: SpreadEventPayload, avgPrice: nu
     // Определяем сторону закрытия
     let closeSide;
     if (payload.direction === 'LONG') {
-      closeSide = 2; // Close Long (SELL)
+      closeSide = 4; // Close Long (SELL)
     } else {
-      closeSide = 4; // Close Short (BUY)
+      closeSide = 2; // Close Short (BUY)
     }
 
     const tpObj = {
       symbol: symbol,
+      positionId:position.positionId,
       side: closeSide,
       type: 1, // limit order
       price: tpPrice,
