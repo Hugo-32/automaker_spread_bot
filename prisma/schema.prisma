@@ -4,7 +4,7 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = "postgresql://postgres:admin@localhost:5432/eqflorer?schema=public"
+  url      = "postgresql://postgres:Aa6081972@@localhost:5432/eqflorer?schema=public"
 }
 
 model User {
@@ -22,6 +22,8 @@ model User {
   vol_5m              Float?
   vol_1h              Float?
   vol_24h             Float?
+  fill_margin         Boolean @default(false)
+  type_open_position  Int?
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
   max_count_positions Int?

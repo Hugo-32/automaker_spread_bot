@@ -1,1 +1,20 @@
-{}
+{
+  "1": {
+    "PTB": {
+      "symbol": "PTB",
+      "contract": "0x95C9B514566fbD224Dc2037F5914eB8ab91c9201",
+      "network": "BSC",
+      "openedAt": 1762266577283,
+      "userId": 1,
+      "tgId": "387687069"
+    },
+    "PUNDIX": {
+      "symbol": "PUNDIX",
+      "contract": "0x0FD10b9899882a6f2fcb5c371E17e70FdEe00C38",
+      "network": "ETH",
+      "openedAt": 1762266568912,
+      "userId": 1,
+      "tgId": "387687069"
+    }
+  }
+}

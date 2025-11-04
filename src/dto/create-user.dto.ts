@@ -17,4 +17,6 @@ export class CreateUserDto
     stop_loss?:number;
     max_count_positions?:number;
     max_diff?:number;
+    type_open_position?:number;
+    fill_margin:boolean;
 }

@@ -1,7 +1,7 @@
 // src/dto/update-user.dto.ts
 import { PartialType } from '@nestjs/mapped-types';
 import { CreateUserDto } from './create-user.dto';
-import { IsOptional, IsNumber, Min, Max, IsBoolean, IsString } from 'class-validator';
+import { IsOptional, IsNumber, Min, Max, IsBoolean, IsString, IsIn } from 'class-validator';
 
 export class UpdateUserDto extends PartialType(CreateUserDto) {
   @IsOptional()
@@ -89,4 +89,13 @@ export class UpdateUserDto extends PartialType(CreateUserDto) {
   @Min(0)
   @Max(100)
   max_diff?: number;
+
+  @IsOptional() 
+  @IsBoolean()
+  fill_margin?: boolean; 
+
+  @IsOptional()
+  @IsNumber()
+  @IsIn([1, 3]) 
+  type_open_position?: number;
 }

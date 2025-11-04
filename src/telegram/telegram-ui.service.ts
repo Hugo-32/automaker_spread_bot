@@ -80,6 +80,9 @@ export class TelegramUIService implements OnModuleInit {
     this.bot.action('add_to_whitelist', this.handleAddToWhitelist.bind(this));
     this.bot.action(/remove_from_(blacklist|whitelist)_(\d+)/, this.handleRemoveFromList.bind(this));
     this.bot.action(/list_(blacklist|whitelist)_page_(\d+)/, this.handleListPage.bind(this));
+      this.bot.action('toggle_fill_margin', this.handleToggleFillMargin.bind(this));
+  this.bot.action('edit_type_open_position', this.handleEditTypeOpenPosition.bind(this));
+  this.bot.action(/set_type_open_position_(.+)/, this.handleSetTypeOpenPosition.bind(this));
     
     // Обработчики для каждого поля
     this.bot.action(/edit_(.+)/, this.handleEditField.bind(this));
@@ -119,6 +122,104 @@ export class TelegramUIService implements OnModuleInit {
       );
     }
   }
+  async handleToggleFillMargin(ctx: MyContext) {
+  const tgId = ctx.from?.id.toString();
+  if (!tgId) {
+    await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+    return;
+  }
+
+  try {
+    const user = await this.usersService.findByTgId(tgId);
+    
+    // Переключаем значение fill_margin
+    const newFillMargin = !user.fill_margin;
+    
+    await this.usersService.update(user.id, { fill_margin: newFillMargin });
+    
+    const statusText = newFillMargin ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
+    await ctx.answerCbQuery(`✅ Доливка маржи ${statusText}`);
+    
+    // Обновляем меню редактирования
+    await this.handleEditProfile(ctx);
+    
+  } catch (error) {
+    this.logger.error('Error toggling fill margin:', error);
+    await ctx.answerCbQuery('❌ Ошибка при изменении настройки');
+  }
+}
+
+// В методе handleEditTypeOpenPosition
+async handleEditTypeOpenPosition(ctx: MyContext) {
+  const message = `
+🎯 *Настройка типа открытия позиций*
+
+Выберите тип открытия позиций:
+
+• *GTC 🎯* - Good Till Cancelled (действует до отмены)
+• *IOC ⚡* - Immediate Or Cancel (немедленно или отмена)
+
+*Рекомендация:*
+• GTC - для лучшего контроля цены входа
+• IOC - для гарантированного открытия
+  `.trim();
+
+  const buttons = Markup.inlineKeyboard([
+    [Markup.button.callback('🎯 GTC ордер', 'set_type_open_position_LIMIT')],
+    [Markup.button.callback('⚡ IOC ордер', 'set_type_open_position_MARKET')],
+    [Markup.button.callback('❌ Отмена', 'edit_profile')]
+  ]);
+
+  if (ctx.callbackQuery) {
+    await ctx.editMessageText(message, { 
+      parse_mode: 'Markdown' as const,
+      ...buttons 
+    });
+  } else {
+    await ctx.replyWithMarkdown(message, buttons);
+  }
+}
+
+// В методе handleSetTypeOpenPosition
+async handleSetTypeOpenPosition(ctx: MyContext) {
+  if (!ctx.callbackQuery || !('data' in ctx.callbackQuery)) {
+    await ctx.reply('❌ Ошибка обработки запроса');
+    return;
+  }
+
+  const match = ctx.callbackQuery.data.match(/set_type_open_position_(.+)/);
+  if (!match) {
+    await ctx.reply('❌ Неизвестное действие');
+    return;
+  }
+
+  const type = match[1];
+  const tgId = ctx.from?.id.toString();
+  
+  if (!tgId) {
+    await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+    return;
+  }
+
+  try {
+    const user = await this.usersService.findByTgId(tgId);
+    
+    // Конвертируем строку в число
+    const typeNumber = type === 'LIMIT' ? 1 : 3;
+    
+    await this.usersService.update(user.id, { type_open_position: typeNumber });
+    
+    const typeText = type === 'LIMIT' ? 'Лимит 🎯' : 'Маркет ⚡';
+    await ctx.answerCbQuery(`✅ Тип открытия установлен: ${typeText}`);
+    
+    // Возвращаемся к меню редактирования
+    await this.handleEditProfile(ctx);
+    
+  } catch (error) {
+    this.logger.error('Error setting type open position:', error);
+    await ctx.answerCbQuery('❌ Ошибка при установке типа открытия');
+  }
+}
 
   async showMainMenu(ctx: MyContext) {
     const tgId = ctx.from?.id.toString();
@@ -147,43 +248,48 @@ export class TelegramUIService implements OnModuleInit {
     );
   }
 
-  async handleViewProfile(ctx: MyContext) {
-    const tgId = ctx.from?.id.toString();
-    
-    this.logger.log(`handleViewProfile called. ctx.from:`, ctx.from);
-    this.logger.log(`tgId extracted:`, tgId);
+async handleViewProfile(ctx: MyContext) {
+  const tgId = ctx.from?.id.toString();
   
-    if (!tgId) {
-      await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+  this.logger.log(`handleViewProfile called. ctx.from:`, ctx.from);
+  this.logger.log(`tgId extracted:`, tgId);
+
+  if (!tgId) {
+    await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+    return;
+  }
+
+  try {
+    this.logger.log(`Searching for user with tgId: ${tgId}`);
+    const user = await this.usersService.findByTgId(tgId);
+    this.logger.log(`User found: ${user ? 'yes' : 'no'}`);
+
+    if (!user) {
+      await ctx.reply('❌ Профиль не найден. Пожалуйста, зарегистрируйтесь через веб-интерфейс или обратитесь к администратору.');
       return;
     }
-  
-    try {
-      this.logger.log(`Searching for user with tgId: ${tgId}`);
-      const user = await this.usersService.findByTgId(tgId);
-      this.logger.log(`User found: ${user ? 'yes' : 'no'}`);
-  
-      if (!user) {
-        await ctx.reply('❌ Профиль не найден. Пожалуйста, зарегистрируйтесь через веб-интерфейс или обратитесь к администратору.');
-        return;
-      }
 
-      // Получаем статистику по спискам
-      const blacklistCount = await this.prisma.blacklist.count({
-        where: { userId: user.id }
-      });
-      
-      const whitelistCount = await this.prisma.whitelist.count({
-        where: { userId: user.id }
-      });
-  
-      // Функция для экранирования Markdown символов
-      const escapeMarkdown = (text: string | number | null | undefined): string => {
-        if (text === null || text === undefined) return 'не установлен';
-        return String(text).replace(/[*_`[\]()]/g, '\\$&');
-      };
-  
-      const profileText = `
+    // Получаем статистику по спискам
+    const blacklistCount = await this.prisma.blacklist.count({
+      where: { userId: user.id }
+    });
+    
+    const whitelistCount = await this.prisma.whitelist.count({
+      where: { userId: user.id }
+    });
+
+    // Функция для экранирования Markdown символов
+    const escapeMarkdown = (text: string | number | null | undefined): string => {
+      if (text === null || text === undefined) return 'не установлен';
+      return String(text).replace(/[*_`[\]()]/g, '\\$&');
+    };
+
+    // Определяем текстовые значения для новых полей
+    const fillMarginText = user.fill_margin ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
+    const typeOpenPositionText = user.type_open_position === 1 ? 'GTC' :'IOC' 
+                               
+
+    const profileText = `
 👤 *Ваш профиль EQFLORER*
 
 📱 *Telegram ID:* ${escapeMarkdown(user.tg_id)}
@@ -199,41 +305,42 @@ export class TelegramUIService implements OnModuleInit {
 \\- 1ч: ${user.vol_1h ? `$${escapeMarkdown(user.vol_1h.toLocaleString())}` : 'не установлен'}
 \\- 24ч: ${user.vol_24h ? `$${escapeMarkdown(user.vol_24h.toLocaleString())}` : 'не установлен'}
 
-*Макс. кол-во позиций:* ${escapeMarkdown(user.max_count_positions)}
+*Макс\\. кол-во позиций:* ${escapeMarkdown(user.max_count_positions)}
 *Процент проскальзывания:* ${escapeMarkdown(user.max_diff)}
 *Стоп-лосс:* ${escapeMarkdown(user.stop_loss)}
 *Тейк-профит:* ${escapeMarkdown(user.take_profit)}
 
-
 🔄 *Прокси:* ${escapeMarkdown(user.proxy)}
 
+*💰 Доливка маржи:* ${fillMarginText}
+*🎯 Тип открытия:* ${typeOpenPositionText}
 
 📋 *Списки:*
 \\- 🚫 Черный список: ${blacklistCount} символов
 \\- ✅ Белый список: ${whitelistCount} символов
 
 *Обновлено:* ${escapeMarkdown(user.updatedAt.toLocaleString('ru-RU'))}
-      `.trim();
-  
-      const buttons = Markup.inlineKeyboard([
-        [Markup.button.callback('✏️ Редактировать настройки', 'edit_profile')],
-        [Markup.button.callback('📋 Управление списками', 'manage_lists')],
-        [Markup.button.callback('🏠 Главное меню', 'main_menu')]
-      ]);
-  
-      if (ctx.callbackQuery) {
-        await ctx.editMessageText(profileText, { 
-          parse_mode: 'Markdown' as const,
-          ...buttons 
-        });
-      } else {
-        await ctx.replyWithMarkdown(profileText, buttons);
-      }
-    } catch (error) {
-      this.logger.error(`Error finding user with tgId ${tgId}:`, error);
-      await ctx.reply('❌ Профиль не найден. Пожалуйста, зарегистрируйтесь через веб-интерфейс или обратитесь к администратору.');
+    `.trim();
+
+    const buttons = Markup.inlineKeyboard([
+      [Markup.button.callback('✏️ Редактировать настройки', 'edit_profile')],
+      [Markup.button.callback('📋 Управление списками', 'manage_lists')],
+      [Markup.button.callback('🏠 Главное меню', 'main_menu')]
+    ]);
+
+    if (ctx.callbackQuery) {
+      await ctx.editMessageText(profileText, { 
+        parse_mode: 'Markdown' as const,
+        ...buttons 
+      });
+    } else {
+      await ctx.replyWithMarkdown(profileText, buttons);
     }
+  } catch (error) {
+    this.logger.error(`Error finding user with tgId ${tgId}:`, error);
+    await ctx.reply('❌ Профиль не найден. Пожалуйста, зарегистрируйтесь через веб-интерфейс или обратитесь к администратору.');
   }
+}
 
   async handleManageLists(ctx: MyContext) {
     const tgId = ctx.from?.id.toString();
@@ -549,7 +656,20 @@ ${listIcon} *Добавление символа в ${listName}*
     }
   }
 
-  async handleEditProfile(ctx: MyContext) {
+ async handleEditProfile(ctx: MyContext) {
+  const tgId = ctx.from?.id.toString();
+  if (!tgId) {
+    await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+    return;
+  }
+
+  try {
+    const user = await this.usersService.findByTgId(tgId);
+    
+    // Определяем текстовые значения для новых полей
+    const fillMarginText = user.fill_margin ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
+    const typeOpenPositionText = user.type_open_position === 1 ? 'GTC' : 'IOC'
+
     const buttons = Markup.inlineKeyboard([
       [Markup.button.callback('⚡ Плечо', 'edit_leverage')],
       [Markup.button.callback('📈 Мин. спред', 'edit_min_spread')],
@@ -565,11 +685,14 @@ ${listIcon} *Добавление символа в ${listName}*
       [Markup.button.callback('🔄 Процент проскальзывания', 'edit_max_diff')],
       [Markup.button.callback('🔄 Стоп-лосс', 'edit_stop_loss')],
       [Markup.button.callback('🔄 Тейк-профит', 'edit_take_profit')],
+      // Новые кнопки для управления дополнительными полями
+      [Markup.button.callback(`💰 Доливка маржи: ${fillMarginText}`, 'toggle_fill_margin')],
+      [Markup.button.callback(`🎯 Тип открытия: ${typeOpenPositionText}`, 'edit_type_open_position')],
       [Markup.button.callback('📋 Управление списками', 'manage_lists')],
       [Markup.button.callback('🔙 Назад к профилю', 'view_profile')],
       [Markup.button.callback('🏠 Главное меню', 'main_menu')]
     ]);
-  
+
     if (ctx.callbackQuery) {
       await ctx.editMessageText(
         '⚙️ *Редактирование настроек EQFLORER*\n\nВыберите параметр для изменения:',
@@ -587,74 +710,84 @@ ${listIcon} *Добавление символа в ${listName}*
         }
       );
     }
+  } catch (error) {
+    this.logger.error('Error loading user for edit profile:', error);
+    await ctx.reply('❌ Ошибка при загрузке профиля');
   }
+}
 
   async handleEditField(ctx: MyContext) {
-    if (!ctx.callbackQuery || !('data' in ctx.callbackQuery)) {
-      await ctx.reply('❌ Ошибка обработки запроса');
-      return;
-    }
+  if (!ctx.callbackQuery || !('data' in ctx.callbackQuery)) {
+    await ctx.reply('❌ Ошибка обработки запроса');
+    return;
+  }
 
-    const match = ctx.callbackQuery.data.match(/edit_(.+)/);
-    if (!match) {
-      await ctx.reply('❌ Неизвестное действие');
-      return;
-    }
+  const match = ctx.callbackQuery.data.match(/edit_(.+)/);
+  if (!match) {
+    await ctx.reply('❌ Неизвестное действие');
+    return;
+  }
 
-    const field = match[1];
-    ctx.session.action = `editing_${field}`;
-    
-    const fieldLabels: { [key: string]: string } = {
-      leverage: '⚡ Кредитное плечо',
-      min_spread: '📈 Минимальный спред',
-      max_spread: '📉 Максимальный спред',
-      value_in_position: '💰 Размер позиции (USD)',
-      mcap: '🏢 Рыночная капитализация (MCAP)',
-      liquidity: '💧 Ликвидность',
-      vol_5m: '📊 Объем за 5 минут',
-      vol_1h: '📊 Объем за 1 час',
-      vol_24h: '📊 Объем за 24 часа',
-      proxy: '🔄 Прокси сервер',
-      max_count_positions: '🔄 Макс. кол-во позиций',
-      max_diff: '🔄 Процент проскальзывания',
-      stop_loss: '🔄 Стоп-лосс',
-      take_profit: '🔄 Тейк-профит',
-    };
+  const field = match[1];
+  
+  // Пропускаем специальные поля, которые обрабатываются отдельно
+  if (field === 'fill_margin' || field === 'type_open_position') {
+    return; // Эти поля обрабатываются отдельными обработчиками
+  }
+  
+  ctx.session.action = `editing_${field}`;
+  
+  const fieldLabels: { [key: string]: string } = {
+    leverage: '⚡ Кредитное плечо',
+    min_spread: '📈 Минимальный спред',
+    max_spread: '📉 Максимальный спред',
+    value_in_position: '💰 Размер позиции (USD)',
+    mcap: '🏢 Рыночная капитализация (MCAP)',
+    liquidity: '💧 Ликвидность',
+    vol_5m: '📊 Объем за 5 минут',
+    vol_1h: '📊 Объем за 1 час',
+    vol_24h: '📊 Объем за 24 часа',
+    proxy: '🔄 Прокси сервер',
+    max_count_positions: '🔄 Макс. кол-во позиций',
+    max_diff: '🔄 Процент проскальзывания',
+    stop_loss: '🔄 Стоп-лосс',
+    take_profit: '🔄 Тейк-профит',
+  };
 
-    const examples: { [key: string]: string } = {
-      leverage: 'Пример: 10 (от 1 до 100)',
-      min_spread: 'Пример: 0.5 (в процентах)',
-      max_spread: 'Пример: 5.0 (в процентах)',
-      value_in_position: 'Пример: 1000 (в долларах)',
-      mcap: 'Пример: 50000000',
-      liquidity: 'Пример: 1000000',
-      vol_5m: 'Пример: 50000',
-      vol_1h: 'Пример: 600000',
-      vol_24h: 'Пример: 15000000',
-      proxy: 'Пример: login:password@ip:port',
-      max_count_positions: 'Пример: 3',
-      max_diff: 'Пример: 5',
-      stop_loss: 'Пример: 10',
-      take_profit: 'Пример: 20',
-    };
+  const examples: { [key: string]: string } = {
+    leverage: 'Пример: 10 (от 1 до 100)',
+    min_spread: 'Пример: 0.5 (в процентах)',
+    max_spread: 'Пример: 5.0 (в процентах)',
+    value_in_position: 'Пример: 1000 (в долларах)',
+    mcap: 'Пример: 50000000',
+    liquidity: 'Пример: 1000000',
+    vol_5m: 'Пример: 50000',
+    vol_1h: 'Пример: 600000',
+    vol_24h: 'Пример: 15000000',
+    proxy: 'Пример: login:password@ip:port',
+    max_count_positions: 'Пример: 3',
+    max_diff: 'Пример: 5',
+    stop_loss: 'Пример: 10',
+    take_profit: 'Пример: 20',
+  };
 
-    const message = `
+  const message = `
 ✏️ *Редактирование: ${fieldLabels[field]}*
 
 ${examples[field]}
 
 Введите новое значение:
-    `.trim();
+  `.trim();
 
-    const buttons = Markup.inlineKeyboard([
-      [Markup.button.callback('❌ Отмена', 'edit_profile')]
-    ]);
+  const buttons = Markup.inlineKeyboard([
+    [Markup.button.callback('❌ Отмена', 'edit_profile')]
+  ]);
 
-    await ctx.editMessageText(message, { 
-      parse_mode: 'Markdown' as const,
-      ...buttons 
-    });
-  }
+  await ctx.editMessageText(message, { 
+    parse_mode: 'Markdown' as const,
+    ...buttons 
+  });
+}
 
   async handleStatus(ctx: MyContext) {
     const tgId = ctx.from?.id.toString();
