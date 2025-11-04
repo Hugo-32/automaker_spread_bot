@@ -6,6 +6,7 @@ import { MexcService } from '../exchanges/mexc.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { LockService } from '../common/lock.service';
 import { ConfigService } from '@nestjs/config';
+import { PositionTrackerService } from './position-tracker.service';
 import axios from 'axios';
 @Injectable()
 export class PositionWsConsumer implements OnModuleInit {
@@ -21,6 +22,7 @@ export class PositionWsConsumer implements OnModuleInit {
     private readonly prisma: PrismaService,
     private readonly eventEmitter: EventEmitterService, // Добавляем EventEmitter
     private readonly lock: LockService,   
+    private readonly positionTracker: PositionTrackerService,
 
   ) {
     this.logger.log('🔧 PositionWsConsumer constructor called');
@@ -28,6 +30,7 @@ export class PositionWsConsumer implements OnModuleInit {
     this.logger.log('🔧 PrismaService injected:', !!this.prisma);
     this.logger.log('🔧 EventEmitter injected:', !!this.eventEmitter);
     this.uiBotToken = this.configService.get<string>('TELEGRAM_UI_BOT_TOKEN');
+    this.positionTracker.cleanupOldPositions();
   }
 
   onModuleInit() {
@@ -132,34 +135,41 @@ private async processUserSpread(user: any, payload: SpreadEventPayload) {
   if (!symbolCheck.allowed) {
       this.logger.log(`⛔️ Символ ${payload.symbol} не разрешен для ${user.tg_id}: ${symbolCheck.reason}`);
       return;
-  }
+    }
 
-  // Остальные дешёвые фильтры (спред/ликвидность/объёмы)
-  const baseOk = await this.checkUserFilters(user, payload);
-  if (!baseOk) return;
+    // Остальные фильтры
+    const baseOk = await this.checkUserFilters(user, payload);
+    if (!baseOk) return;
 
-  if (payload.event === 'SPREAD_ALERT') {
-    const lockKey = `open:user:${user.id}`;
-    await this.lock.withLock(lockKey, async () => {
-      // ДОП. проверка лимита уже внутри замка с учётом "в процессе"
-      const ok = await this.recheckMaxPositionsWithPending(user);
-      if (!ok) {
-        this.logger.log(`⛔️ Лимит позиций исчерпан для ${user.tg_id} (после recheck)`);
+    if (payload.event === 'SPREAD_ALERT') {
+      const lockKey = `open:user:${user.id}`;
+      await this.lock.withLock(lockKey, async () => {
+        const ok = await this.recheckMaxPositionsWithPending(user);
+        if (!ok) {
+          this.logger.log(`⛔️ Лимит позиций исчерпан для ${user.tg_id} (после recheck)`);
+          return;
+        }
+
+        this.incPending(user.id);
+        try {
+          await this.openPositionForUser(user, payload);
+        } finally {
+          this.decPending(user.id);
+        }
+      });
+    } else if (payload.event === 'SPREAD_CLOSED') {
+      // ← ДОБАВЛЯЕМ ПРОВЕРКУ ПЕРЕД ЗАКРЫТИЕМ
+      const hasOpenedPosition = this.positionTracker.hasPosition(user.id, payload.symbol);
+      
+      if (!hasOpenedPosition) {
+        this.logger.log(`⏭️ Пропускаем закрытие ${payload.symbol} для ${user.tg_id} - позиция не была открыта через бота`);
         return;
       }
 
-      // Регистрируем "открытие в процессе"
-      this.incPending(user.id);
-      try {
-        await this.openPositionForUser(user, payload);
-      } finally {
-        this.decPending(user.id);
-      }
-    });
-  } else if (payload.event === 'SPREAD_CLOSED') {
-    await this.closePositionForUser(user, payload);
+      await this.closePositionForUser(user, payload);
+    }
   }
-}
+
 
 private async recheckMaxPositionsWithPending(user: any): Promise<boolean> {
   try {
@@ -372,13 +382,11 @@ invalidateWebkeyCache(userId: number) {
 }
 
   private async openPositionForUser(user: any, payload: SpreadEventPayload) {
-    
     let orderType = 5;
     let entryPrice = null;
 
     if (user.max_diff && user.max_diff > 0) {
       orderType = 1;
-
       const mexcPrice = payload.futurePrice;
 
       if (payload.direction === 'LONG') {
@@ -388,64 +396,64 @@ invalidateWebkeyCache(userId: number) {
       }
 
       const detail = await this.mexcService.getDetail(user.webkey, user.proxy, payload.symbol + '_USDT')
-      console.log("DETAIL123", detail)
       entryPrice = this.fixPrice(entryPrice, detail.data[0].ps)
-
       this.logger.log(`⚙️ Используется max_diff=${user.max_diff}%, entryPrice=${entryPrice}`);
     }
 
-
     const orderData = {
-      symbol: payload.symbol + '_USDT', // Форматируем символ для MEXC
-      side: payload.direction === 'LONG' ? 1 : 3, // 1 - long, 3 - short
-      openType: 1, // isolated
+      symbol: payload.symbol + '_USDT',
+      side: payload.direction === 'LONG' ? 1 : 3,
+      openType: 1,
       type: 3, 
       price: entryPrice,
       vol: await this.calculatePositionSize(user, payload),
       leverage: user.leverage,
     };
-  
+
     this.logger.log(`Открытие позиции для ${user.tg_id}:`, orderData);
 
+    try {
+      const result = await this.mexcService.openPosition(
+        orderData,
+        user.webkey,
+        user.proxy,
+      );
 
-    
-     try {
-    const result = await this.mexcService.openPosition(
-      orderData,
-      user.webkey,
-      user.proxy,
-    );
+      this.logger.log(`✅ Позиция открыта для ${user.tg_id}:`, result);
+      
+      this.positionTracker.addPosition(
+        user.id, 
+        user.tg_id, 
+        payload.symbol, 
+        payload.contract, 
+        payload.network
+      );
 
-    this.logger.log(`✅ Позиция открыта для ${user.tg_id}:`, result);
-    
-    // Проверяем chat_id перед отправкой
-    if (!user.tg_id || user.tg_id === 'undefined') {
-      this.logger.warn(`❌ Неверный chat_id для пользователя: ${user.tg_id}`);
-      return;
-    }
-    payload
-    const message = `🎯 Открыта позиция:\n` +
-                   `• Символ: ${payload.symbol}_USDT\n` +
-                   `• Направление: ${payload.direction}\n` +
-                   `• Объем: ${orderData.vol}\n` +
-                   `• Плечо: ${user.leverage}x\n` +
-                   `• Payload: ${JSON.stringify(payload)}x\n` +
-                   `• Результат: ${JSON.stringify(result)}`;
-    
-    await this.sendMessage(message, user.tg_id);
+      if (!user.tg_id || user.tg_id === 'undefined') {
+        this.logger.warn(`❌ Неверный chat_id для пользователя: ${user.tg_id}`);
+        return;
+      }
+      
+      const message = `🎯 Открыта позиция:\n` +
+                     `• Символ: ${payload.symbol}_USDT\n` +
+                     `• Направление: ${payload.direction}\n` +
+                     `• Объем: ${orderData.vol}\n` +
+                     `• Плечо: ${user.leverage}x\n` +
+                     `• Результат: ${JSON.stringify(result)}`;
+      
+      await this.sendMessage(message, user.tg_id);
 
-    if (user.take_profit || user.stop_loss) {
-      await this.setTakeProfitStopLoss(user, payload, result);
+      if (user.take_profit || user.stop_loss) {
+        await this.setTakeProfitStopLoss(user, payload, result);
+      }
+    } catch (error) {
+      this.logger.error(`❌ Ошибка открытия позиции для ${user.tg_id}:`, error.message);
+      
+      if (user.tg_id) {
+        const errorMessage = `❌ Ошибка открытия позиции ${payload.symbol}_USDT:\n${error.message}`;
+        await this.sendMessage(errorMessage, user.tg_id);
+      }
     }
-  } catch (error) {
-    this.logger.error(`❌ Ошибка открытия позиции для ${user.tg_id}:`, error.message);
-    
-    // Отправляем сообщение об ошибке
-    if (user.tg_id) {
-      const errorMessage = `❌ Ошибка открытия позиции ${payload.symbol}_USDT:\n${error.message}`;
-      await this.sendMessage(errorMessage, user.tg_id);
-    }
-  }
   }
 
 private async setTakeProfitStopLoss(user: any, payload: SpreadEventPayload, positionResult: any) {
@@ -455,7 +463,6 @@ private async setTakeProfitStopLoss(user: any, payload: SpreadEventPayload, posi
     const symbol = payload.symbol + '_USDT';
     const leverage = user.leverage;
 
-    // Добавляем задержку перед получением позиций
     await new Promise(resolve => setTimeout(resolve, 1000));
 
     const detail = await this.mexcService.getDetail(webKey, proxyConfig, symbol);
@@ -536,26 +543,17 @@ private async setTakeProfit(user: any, payload: SpreadEventPayload, avgPrice: nu
     let tpPrice;
 
     // ПРИОРИТЕТ: если установлен max_diff, используем его для TP
-    if (user.max_diff && user.max_diff > 0) {
+    if (user.take_profit && user.take_profit > 0) {
       const dexPrice = payload.spotPrice;
 
       if (payload.direction === 'LONG') {
-        // Для LONG: TP по цене ниже спотовой с учетом max_diff
-        tpPrice = dexPrice * (1 - user.max_diff / 100);
+        tpPrice = dexPrice - ((dexPrice- avgPrice) * (user.take_profit / 100)) 
+
       } else {
-        // Для SHORT: TP по цене выше спотовой с учетом max_diff
-        tpPrice = dexPrice * (1 + user.max_diff / 100);
+        tpPrice = dexPrice + ((avgPrice - dexPrice ) * (user.take_profit / 100)) 
       }
 
       this.logger.log(`⚙️ Используется max_diff для TP: ${user.max_diff}%, dexPrice=${dexPrice}, tpPrice=${tpPrice}`);
-    } else if (user.take_profit) {
-      // Запасной вариант: используем процент take_profit от цены открытия
-      if (payload.direction === 'LONG') {
-        tpPrice = avgPrice * (1 + (user.take_profit / 100) / leverage);
-      } else {
-        tpPrice = avgPrice * (1 - (user.take_profit / 100) / leverage);
-      }
-      this.logger.log(`⚙️ Используется take_profit: ${user.take_profit}%`);
     } else {
       this.logger.log(`⚠️ Не установлены max_diff или take_profit, TP не выставляется`);
       return;
@@ -630,8 +628,10 @@ private async setTakeProfit(user: any, payload: SpreadEventPayload, avgPrice: nu
       }
   
       if (order) {
-        // Рассчитываем цену Stop Loss
-        const slPriceChange = avgPrice - (avgPrice * (user.stop_loss / 100)) / leverage;
+        const slPriceChange = payload.direction ==='SHORT'?
+        avgPrice + (avgPrice * (user.stop_loss / 100)) / leverage:
+        avgPrice - (avgPrice * (user.stop_loss / 100)) / leverage;
+
         console.log("ORDER DATA -",order)
         const slObj = {
           positionId: order.positionId,
@@ -652,7 +652,7 @@ private async setTakeProfit(user: any, payload: SpreadEventPayload, avgPrice: nu
                    `• Направление: ${payload.direction}\n` +
                    `• Объем: ${slObj.stopLossVolume}\n` +
                    `• Плечо: ${user.leverage}x\n` +
-                   `• Результат: ${JSON.stringify(slRes)}`;
+                   `• Результат: ${JSON.stringify(slRes) + JSON.stringify(slObj)}`;
     
     await this.sendMessage(message, user.tg_id);
         console.log("ОТВЕТ СТОП-ЛОСС",slRes)
@@ -672,145 +672,142 @@ private async setTakeProfit(user: any, payload: SpreadEventPayload, avgPrice: nu
   }
 
 private async closePositionForUser(user: any, payload: SpreadEventPayload) {
-  console.log("🔍 Попытка закрытия позиции для:", payload.symbol);
-  
-  try {
-    const positions = await this.mexcService.getOpenPositions(
-      user.webkey,
-      user.proxy,
-      payload.mexcTicker || payload.symbol + '_USDT',
-    );
-
-    console.log('📊 Открытые позиции:', positions);
-
-
-    if (!positions?.data?.length) {
-      this.logger.log(`⚠️ Нет открытых позиций для ${payload.symbol}, пропускаем закрытие`);
-      return;
-    }
-
-  
-    const position = positions.data.find(
-      pos => pos.symbol === (payload.mexcTicker || payload.symbol + '_USDT')
-    );
-
-    if (!position) {
-      this.logger.log(`⚠️ Позиция для ${payload.symbol} не найдена, пропускаем закрытие`);
-      return;
-    }
-
-
-    if (position.state !== 1) {
-      this.logger.log(`⚠️ Позиция ${payload.symbol} уже закрыта (state: ${position.state})`);
-      return;
-    }
-
-    console.log('pos', position);
+    console.log(`🔍 Попытка закрытия позиции для: ${payload.symbol}`);
     
-    // Проверяем объем для закрытия
-    const closeVol = position.holdVol || position.vol;
-    if (!closeVol || closeVol <= 0) {
-      this.logger.error(`❌ Неверный объем для закрытия: ${closeVol}`);
-      return;
-    }
-
-    let closeSide;
-    if (position.positionType === 1) { // LONG позиция
-      closeSide = 4; // Close Long (SELL)
-    } else if (position.positionType === 2) { // SHORT позиция
-      closeSide = 2; // Close Short (BUY)
-    } else {
-      this.logger.error(`❌ Неизвестный тип позиции: ${position.positionType}`);
-      return;
-    }
-
-
-    let closeType = 5; 
-    let closePrice = null;
-
-    if (user.max_diff && user.max_diff > 0) {
-      closeType = 1; 
-
-      const futuresPrice = payload.futurePrice;
-
-      if (position.positionType === 1) { 
-        closePrice = futuresPrice * (1 - user.max_diff / 100);
-      } else { 
-        closePrice = futuresPrice * (1 + user.max_diff / 100);
-      }
-
-
-      const detail = await this.mexcService.getDetail(
-        user.webkey, 
-        user.proxy, 
-        payload.mexcTicker || payload.symbol + '_USDT'
-      );
-      
-      if (detail?.data?.[0]?.ps) {
-        closePrice = this.fixPrice(closePrice, detail.data[0].ps);
-      }
-
-      this.logger.log(`⚙️ Используется max_diff=${user.max_diff}% для закрытия, closePrice=${closePrice}`);
-    } else {
-      this.logger.log(`⚙️ max_diff не установлен, используем рыночное закрытие`);
-    }
-
-    const closeOrder = {
-      symbol: payload.mexcTicker || payload.symbol + '_USDT',
-      positionId: position.positionId,
-      side: closeSide,
-      openType: 1,
-      type: closeType, // market (5) или limit (1)
-      price: closePrice, // null для market, цена для limit
-      vol: closeVol,
-      leverage: user.leverage,
-    };
-
-    console.log("🎯 Ордер на закрытие:", closeOrder);
-
     try {
-      // Используем правильный метод для закрытия позиции
-      const result = await this.mexcService.openPosition(
-        closeOrder,
+      const positions = await this.mexcService.getOpenPositions(
         user.webkey,
-        user.proxy,
+        user.proxy
       );
 
-      this.logger.log(`✅ Позиция закрыта для ${user.tg_id}:`, result);
-      
-      // Проверяем chat_id перед отправкой
-      if (!user.tg_id || user.tg_id === 'undefined') {
-        this.logger.warn(`❌ Неверный chat_id для пользователя: ${user.tg_id}`);
+      if (!positions?.data?.length) {
+        this.logger.log(`⚠️ Нет открытых позиций для пользователя ${user.tg_id}`);
+        // ← УДАЛЯЕМ ИЗ ТРЕКЕРА ЕСЛИ ПОЗИЦИЙ НЕТ
+        this.positionTracker.removePosition(user.id, payload.symbol);
         return;
       }
-      
-      const orderTypeText = closeType === 1 ? 'Лимитный' : 'Рыночный';
-      const priceInfo = closePrice ? `• Цена: ${closePrice}\n` : '';
-      const positionTypeText = position.positionType === 1 ? 'LONG' : 'SHORT';
-      
-      const message = `🔻 Закрыта позиция (${orderTypeText}):\n` +
-                     `• Символ: ${payload.symbol}_USDT\n` +
-                     `• Тип: ${positionTypeText}\n` +
-                     `• Объем: ${closeVol}\n` +
-                     priceInfo +
-                     `• Плечо: ${user.leverage}x\n` +
-                     `• Результат: ${JSON.stringify(result)}`;
-      
-      await this.sendMessage(message, user.tg_id);
 
-    } catch (error) {
-      this.logger.error(`❌ Ошибка закрытия позиции для ${user.tg_id}:`, error.message);
-      
-      // Отправляем сообщение об ошибке
-      if (user.tg_id) {
-        const errorMessage = `❌ Ошибка закрытия позиции ${payload.symbol}_USDT:\n${error.message}`;
-        await this.sendMessage(errorMessage, user.tg_id);
+      // Более гибкий поиск позиции
+      const position = positions.data.find(pos => {
+        const posSymbol = pos.symbol?.toUpperCase().replace('_USDT', '');
+        const payloadSymbol = payload.symbol?.toUpperCase();
+        return posSymbol === payloadSymbol;
+      });
+
+      if (!position) {
+        this.logger.log(`⚠️ Позиция для ${payload.symbol} не найдена. Доступные позиции:`, 
+          positions.data.map(p => p.symbol));
+        // ← УДАЛЯЕМ ИЗ ТРЕКЕРА ЕСЛИ ПОЗИЦИЯ НЕ НАЙДЕНА
+        this.positionTracker.removePosition(user.id, payload.symbol);
+        return;
       }
+
+      if (position.state !== 1) {
+        this.logger.log(`⚠️ Позиция ${payload.symbol} уже закрыта (state: ${position.state})`);
+        // ← УДАЛЯЕМ ИЗ ТРЕКЕРА ЕСЛИ ПОЗИЦИЯ УЖЕ ЗАКРЫТА
+        this.positionTracker.removePosition(user.id, payload.symbol);
+        return;
+      }
+
+      console.log('pos', position);
+      
+      const closeVol = position.holdVol || position.vol;
+      if (!closeVol || closeVol <= 0) {
+        this.logger.error(`❌ Неверный объем для закрытия: ${closeVol}`);
+        return;
+      }
+
+      let closeSide;
+      if (position.positionType === 1) {
+        closeSide = 4;
+      } else if (position.positionType === 2) {
+        closeSide = 2;
+      } else {
+        this.logger.error(`❌ Неизвестный тип позиции: ${position.positionType}`);
+        return;
+      }
+
+      let closeType = 1; 
+      let closePrice = null;
+
+      if (user.max_diff && user.max_diff > 0) {
+        const futuresPrice = payload.futurePrice;
+
+        if (position.positionType === 1) { 
+          closePrice = futuresPrice * (1 - user.max_diff / 100);
+        } else { 
+          closePrice = futuresPrice * (1 + user.max_diff / 100);
+        }
+
+        const detail = await this.mexcService.getDetail(
+          user.webkey, 
+          user.proxy, 
+          payload.mexcTicker || payload.symbol + '_USDT'
+        );
+        
+        if (detail?.data?.[0]?.ps) {
+          closePrice = this.fixPrice(closePrice, detail.data[0].ps);
+        }
+
+        this.logger.log(`⚙️ Используется max_diff=${user.max_diff}% для закрытия, closePrice=${closePrice}`);
+      }
+
+      const closeOrder = {
+        symbol: payload.mexcTicker || payload.symbol + '_USDT',
+        positionId: position.positionId,
+        side: closeSide,
+        openType: 1,
+        type: closeType,
+        price: closePrice,
+        vol: closeVol,
+        leverage: user.leverage,
+      };
+
+      console.log("🎯 Ордер на закрытие:", closeOrder);
+
+      try {
+        const result = await this.mexcService.openPosition(
+          closeOrder,
+          user.webkey,
+          user.proxy,
+        );
+
+        this.logger.log(`✅ Позиция закрыта для ${user.tg_id}:`, result);
+        
+        // ← УДАЛЯЕМ ПОЗИЦИЮ ИЗ ТРЕКЕРА ПОСЛЕ УСПЕШНОГО ЗАКРЫТИЯ
+        this.positionTracker.removePosition(user.id, payload.symbol);
+        
+        if (!user.tg_id || user.tg_id === 'undefined') {
+          this.logger.warn(`❌ Неверный chat_id для пользователя: ${user.tg_id}`);
+          return;
+        }
+        
+        const orderTypeText = closeType === 1 ? 'Лимитный' : 'Рыночный';
+        const priceInfo = closePrice ? `• Цена: ${closePrice}\n` : '';
+        const positionTypeText = position.positionType === 1 ? 'LONG' : 'SHORT';
+        
+        const message = `🔻 Закрыта позиция (${orderTypeText}):\n` +
+                       `• Символ: ${payload.symbol}_USDT\n` +
+                       `• Тип: ${positionTypeText}\n` +
+                       `• Объем: ${closeVol}\n` +
+                       priceInfo +
+                       `• Плечо: ${user.leverage}x\n` +
+                       `• Результат: ${JSON.stringify(result)}`;
+        
+        await this.sendMessage(message, user.tg_id);
+
+      } catch (error) {
+        this.logger.error(`❌ Ошибка закрытия позиции для ${user.tg_id}:`, error.message);
+        
+        if (user.tg_id) {
+          const errorMessage = `❌ Ошибка закрытия позиции ${payload.symbol}_USDT:\n${error.message}`;
+          await this.sendMessage(errorMessage, user.tg_id);
+        }
+      }
+    } catch (error) {
+      this.logger.error(`❌ Общая ошибка при закрытии позиции для ${user.tg_id}:`, error.message);
     }
-  } catch (error) {
-    this.logger.error(`❌ Общая ошибка при закрытии позиции для ${user.tg_id}:`, error.message);
   }
-}
 
   private async calculatePositionSize(user: any, payload: SpreadEventPayload): Promise<number> {
 

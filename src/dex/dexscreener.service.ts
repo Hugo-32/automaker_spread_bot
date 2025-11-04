@@ -34,7 +34,7 @@ export class DexScreenerService implements OnModuleInit {
   private readonly SPREAD_CHANGE_THRESHOLD = 3; // 5% изменение для повторной отправки
   private readonly MAX_MESSAGES_PER_TOKEN = 9; // максимум сообщений на один токен
   private readonly CLEANUP_INTERVAL = 60 * 60 * 1000; // очистка каждые 60 минут
-  private readonly END_SPREAD_THRESHOLD = 0.8; // значение, при котором спред сравнялся
+  private readonly END_SPREAD_THRESHOLD = 20; // значение, при котором спред сравнялся
 
   constructor(
     private readonly telegramService: TelegramService,
