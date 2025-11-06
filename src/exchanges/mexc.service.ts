@@ -516,6 +516,31 @@ export class MexcService {
         throw error;
       }
     }
+
+    async getHistoryPositions(web_key: string, proxyConfig: string, page_num = 1, page_size = 1000) {
+      try {
+        const agent = this.createProxyAgent(proxyConfig);
+        const sign = this.mexc_crypto(web_key, { page_num, page_size });
+    
+        const response = await firstValueFrom(
+          this.httpService.get(
+            'https://futures.mexc.com/api/v1/private/position/list/history_positions',
+            {
+              headers: getRandomHeaders(web_key, sign),
+              httpsAgent: agent,
+              params: { page_num, page_size },
+              timeout: 5000,
+            },
+          ),
+        );
+    
+        this.logger.log('История позиций получена');
+        return response.data;
+      } catch (error) {
+        this.logger.error('Ошибка при получении истории позиций:', error.message);
+        throw error;
+      }
+    }
   
     // Вспомогательные методы для работы с исключениями и коэффициентами
     getSymbolException(symbol: string): string {

@@ -11,6 +11,8 @@ import { RealtimeModule } from './realtime/realtime.module';
 import { PositionModule } from './position/position.module';
 import { HttpModule } from '@nestjs/axios';
 import { UsersModule } from './users/users.module';
+import { ScheduleModule } from '@nestjs/schedule';
+import { ReportsModule } from './report/report.module';
 
 @Module({
   imports: [
@@ -20,6 +22,8 @@ import { UsersModule } from './users/users.module';
     PositionModule,
     MexcModule,
     UsersModule,
+    ScheduleModule.forRoot(),
+    ReportsModule,
   ],
   controllers: [AppController, DexScreenerController],
   providers: [AppService, DexScreenerService, TelegramService, TelegramUIService],
