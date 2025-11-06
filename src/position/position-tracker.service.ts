@@ -90,6 +90,7 @@ export class PositionTrackerService {
 
   hasPosition(userId: number, symbol: string): boolean {
     const userIdStr = userId.toString();
+
     return !!(this.positions[userIdStr] && this.positions[userIdStr][symbol]);
   }
 

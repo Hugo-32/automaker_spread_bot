@@ -34,7 +34,7 @@ export class DexScreenerService implements OnModuleInit {
   private readonly SPREAD_CHANGE_THRESHOLD = 3; // 5% изменение для повторной отправки
   private readonly MAX_MESSAGES_PER_TOKEN = 9; // максимум сообщений на один токен
   private readonly CLEANUP_INTERVAL = 60 * 60 * 1000; // очистка каждые 60 минут
-  private readonly END_SPREAD_THRESHOLD = 0.9; // значение, при котором спред сравнялся
+  private readonly END_SPREAD_THRESHOLD = 30; // значение, при котором спред сравнялся
 
   constructor(
     private readonly telegramService: TelegramService,
@@ -202,75 +202,86 @@ export class DexScreenerService implements OnModuleInit {
   
     for (const [key, sent] of this.sentSpreads.entries()) {
       if (sent.closed) continue;
-      if (!sent.messageId) continue;
-  
+
       const current = currentByKey.get(key);
       if (!current) continue;
-  
-      const absSpread = Math.abs(current.spread);
 
-      const symbol = current.symbol ?? sent.symbol;
-      const slug = networkMapping.get(String(current.network).toLowerCase()) ?? String(current.network).toLowerCase();
-      const mexcUrl = `https://futures.mexc.com/exchange/${symbol}_USDT`;
-      const dexUrl  = `https://dexscreener.com/${slug}/${current.contract}`;
+      const absSpread = Math.abs(current.spread);
 
       if (absSpread <= this.END_SPREAD_THRESHOLD) {
         const symbol = current.symbol ?? sent.symbol;
 
-        const msg =
-  `⚖️ <code>${symbol}</code> prices have leveled off to ${absSpread.toFixed(2)}%\n\n` +
-  `<b> <a href="${mexcUrl}">MEXC</a>:</b> $${Number(current.futurePriceNum).toFixed(4)} | ` +
-  `<b><a href="${dexUrl}">Dexscreener</a>:</b> $${Number(current.spotPrice).toFixed(4)}\n\n` +
-  `<b>Links:</b> <a href="https://t.me/dca_track">DCA Tracker</a> | <a href="https://t.me/automaker_main">Channel</a>`
-      
+        let didReply = false;
         const replyTargetId = sent.lastMessageId ?? sent.messageId;
-        const replyId = await this.telegramService.sendReply(msg, replyTargetId);
-        if (replyId !== null) {
-          // строим ссылку на реплай и "давность"
-          const link = this.telegramService.getMessageLink(replyId);
+        if (replyTargetId) {
+          const slug = networkMapping.get(String(current.network).toLowerCase()) ?? String(current.network).toLowerCase();
+          const mexcUrl = `https://futures.mexc.com/exchange/${symbol}_USDT`;
+          const dexUrl  = `https://dexscreener.com/${slug}/${current.contract}`;
 
-          const msgs = sent.messages ?? [];
-          for (const m of msgs) {
-            const ageSec = Math.max(1, Math.floor((Date.now() - m.ts) / 1000));
-            const age =
-              ageSec < 60 ? `${ageSec}s` :
-              ageSec < 3600 ? `${Math.floor(ageSec/60)}m ${ageSec % 60}s` :
-              `${Math.floor(ageSec / 3600)}h ${Math.floor((ageSec % 3600) / 60)}m`;
-          
-            const addition = `<blockquote><a href="${link}">Arbitrage</a> with ${symbol} ended ${age}</blockquote>\n\n`;
-            const newText = m.text.includes(link) ? m.text : (addition + m.text);
-            await this.telegramService.editMessageText(m.id, newText);
-            m.text = newText;
+          const msg =
+`⚖️ <code>${symbol}</code> prices have leveled off to ${absSpread.toFixed(2)}%\n\n` +
+`<b> <a href="${mexcUrl}">MEXC</a>:</b> $${Number(current.futurePriceNum).toFixed(4)} | ` +
+`<b><a href="${dexUrl}">Dexscreener</a>:</b> $${Number(current.spotPrice).toFixed(4)}\n\n` +
+`<b>Links:</b> <a href="https://t.me/dca_track">DCA Tracker</a> | <a href="https://t.me/automaker_main">Channel</a>`;
+
+          const replyId = await this.telegramService.sendReply(msg, replyTargetId);
+          if (replyId !== null) {
+            const link = this.telegramService.getMessageLink(replyId);
+
+            const msgs = sent.messages ?? [];
+            for (const m of msgs) {
+              const ageSec = Math.max(1, Math.floor((Date.now() - m.ts) / 1000));
+              const age =
+                ageSec < 60 ? `${ageSec}s` :
+                ageSec < 3600 ? `${Math.floor(ageSec/60)}m ${ageSec % 60}s` :
+                `${Math.floor(ageSec / 3600)}h ${Math.floor((ageSec % 3600) / 60)}m`;
+
+              const addition = `<blockquote><a href="${link}">Arbitrage</a> with ${symbol} ended ${age}</blockquote>\n\n`;
+              const newText = m.text.includes(link) ? m.text : (addition + m.text);
+              await this.telegramService.editMessageText(m.id, newText);
+              m.text = newText;
+            }
+
+            this.sentSpreads.set(key, {
+              ...sent,
+              closed: true,
+              timestamp: Date.now(),
+              messages: msgs,
+            });
+
+            didReply = true;
+            console.log('CURRENT123', current);
           }
+        }
 
+        // Даже если нет messageId/реплая — всё равно закрываем и эмитим событие
+        if (!didReply) {
           this.sentSpreads.set(key, {
             ...sent,
             closed: true,
             timestamp: Date.now(),
-            messages: msgs,
           });
-
-          console.log('CURRENT123', current);
-
-          this.eventEmitter.emitSpreadEvent({
-            id: `${current.contract}_${current.network}_${Date.now()}`,
-            event: 'SPREAD_CLOSED',
-            symbol: symbol,
-            contract: current.contract,
-            network: String(current.network).toLowerCase(),
-            spread: absSpread,
-            direction: current.spread < 0 ? 'LONG' : 'SHORT',
-            futurePrice: Number(current.futurePriceNum),
-            spotPrice: Number(current.spotPrice),
-            volume: (current as any).volume,
-            liquidity: Number(current.liquidity),
-            marketCap: Number(current.marketCap),
-            dexId: current.dexId,
-            mexcTicker: `${symbol}_USDT`,
-            ts: Date.now(),
-          });
-          replies++;
         }
+
+        this.eventEmitter.emitSpreadEvent({
+          id: `${current.contract}_${current.network}_${Date.now()}`,
+          event: 'SPREAD_CLOSED',
+          symbol: symbol,
+          contract: current.contract,
+          network: String(current.network).toLowerCase(),
+          spread: absSpread,
+          direction: current.spread < 0 ? 'LONG' : 'SHORT',
+          futurePrice: Number(current.futurePriceNum),
+          spotPrice: Number(current.spotPrice),
+          volume: (current as any).volume,
+          liquidity: Number(current.liquidity),
+          marketCap: Number(current.marketCap),
+          dexId: current.dexId,
+          mexcTicker: `${symbol}_USDT`,
+          ts: Date.now(),
+        });
+
+        if (didReply) replies++;
       }
     }
   
