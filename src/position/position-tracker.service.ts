@@ -12,8 +12,12 @@ interface OpenPosition {
   tgId: string;
 }
 
+function normalizeSymbolKey(s: string): string {
+  return (s || '').trim().toUpperCase().replace(/_USDT$/, '');
+}
+
 interface PositionsData {
-  [userId: string]: { // ← Ключ строковый, но значение userId в объекте - число
+  [userId: string]: { 
     [symbol: string]: OpenPosition;
   };
 }
@@ -54,12 +58,15 @@ export class PositionTrackerService {
 
   addPosition(userId: number, tgId: string, symbol: string, contract: string, network: string) {
     const userIdStr = userId.toString(); // ← Конвертируем число в строку для ключа
+
+    console.log('ДОБАВЛЯЕМ СИМВОЛ',symbol)
     
     if (!this.positions[userIdStr]) {
       this.positions[userIdStr] = {};
     }
+    const symbolKey = normalizeSymbolKey(symbol);
 
-    this.positions[userIdStr][symbol] = {
+    this.positions[userIdStr][symbolKey] = {
       symbol,
       contract,
       network,
@@ -73,9 +80,9 @@ export class PositionTrackerService {
   }
 
   removePosition(userId: number, symbol: string) {
-    const userIdStr = userId.toString();
-    
-    if (this.positions[userIdStr] && this.positions[userIdStr][symbol]) {
+  const userIdStr = userId.toString();
+  const key = normalizeSymbolKey(symbol);
+  if (this.positions[userIdStr]?.[key]) {
       delete this.positions[userIdStr][symbol];
       
       // Если у пользователя не осталось позиций, удаляем его запись
@@ -89,10 +96,10 @@ export class PositionTrackerService {
   }
 
   hasPosition(userId: number, symbol: string): boolean {
-    const userIdStr = userId.toString();
-
-    return !!(this.positions[userIdStr] && this.positions[userIdStr][symbol]);
-  }
+  const userIdStr = userId.toString();
+  const key = normalizeSymbolKey(symbol);
+  return !!(this.positions[userIdStr] && this.positions[userIdStr][key]);
+}
 
   getUserPositions(userId: number): OpenPosition[] {
     const userIdStr = userId.toString();

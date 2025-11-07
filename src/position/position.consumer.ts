@@ -67,6 +67,7 @@ export class PositionWsConsumer implements OnModuleInit {
       this.logger.error('Ошибка обработки спреда:', error);
     }
   }
+  
 
 private async sendMessage(message: string, chatId: string): Promise<number | null> {
   if (!chatId) {
@@ -107,6 +108,10 @@ private async sendMessage(message: string, chatId: string): Promise<number | nul
     return null;
   }
 }
+ public normalizeSymbolKey(s: string): string {
+  return (s || '').trim().toUpperCase().replace(/_USDT$/, '');
+}
+private readonly allowCloseIfExchangeHasPosition = true;
 
 private async processUserSpread(user: any, payload: SpreadEventPayload) {
   const webkeyValid = await this.validateWebkey(user);
@@ -158,18 +163,33 @@ private async processUserSpread(user: any, payload: SpreadEventPayload) {
         }
       });
     } else if (payload.event === 'SPREAD_CLOSED') {
-      // ← ДОБАВЛЯЕМ ПРОВЕРКУ ПЕРЕД ЗАКРЫТИЕМ
-      const hasOpenedPosition = this.positionTracker.hasPosition(user.id, payload.symbol);
-      
-      if (!hasOpenedPosition) {
-        this.logger.log(`⏭️ Пропускаем закрытие ${payload.symbol} для ${user.tg_id} - позиция не была открыта через бота`);
-        return;
-      }
+  const symbolKey = this.normalizeSymbolKey(payload.symbol);
+  
+  const tracked = this.positionTracker.hasPosition(user.id, symbolKey);
+  if (!tracked && !this.allowCloseIfExchangeHasPosition) {
+    this.logger.log(`⏭️ Пропускаем закрытие ${payload.symbol} для ${user.tg_id} — нет в трекере`);
+    return;
+  }
 
-      await this.closePositionForUser(user, payload);
+  // Если нет в трекере — проверим биржу; если и там нет — выходим.
+  if (!tracked) {
+    const sx = await this.mexcService.getOpenPositions(user.webkey, user.proxy, payload.mexcTicker || payload.symbol + '_USDT');
+    const hasOnExchange = !!sx?.data?.find((p: any) =>
+      this.normalizeSymbolKey(p.symbol) === symbolKey && p.state === 1
+    );
+    if (!hasOnExchange) {
+      this.logger.log(`⏭️ ${payload.symbol} для ${user.tg_id}: нет ни в трекере, ни на бирже — ничего не делаем`);
+      return;
     }
   }
 
+  // Лок на закрытие (чтобы не слать 2 close одновременно)
+  const lockKey = `close:user:${user.id}:${symbolKey}`;
+  await this.lock.withLock(lockKey, async () => {
+    await this.closePositionForUser(user, { ...payload, symbol: symbolKey });
+  });
+ }
+}
 
 private async recheckMaxPositionsWithPending(user: any): Promise<boolean> {
   try {
