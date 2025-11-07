@@ -142,11 +142,10 @@ private async processUserSpread(user: any, payload: SpreadEventPayload) {
       return;
     }
 
-    // Остальные фильтры
-    const baseOk = await this.checkUserFilters(user, payload);
-    if (!baseOk) return;
 
     if (payload.event === 'SPREAD_ALERT') {
+      const baseOk = await this.checkUserFilters(user, payload);
+    if (!baseOk) return;
       const lockKey = `open:user:${user.id}`;
       await this.lock.withLock(lockKey, async () => {
         const ok = await this.recheckMaxPositionsWithPending(user);
