@@ -115,7 +115,7 @@ export class TelegramUIService implements OnModuleInit {
     } catch (error) {
       // Пользователь не найден - предлагаем зарегистрироваться
       await ctx.reply(
-        '👋 Добро пожаловать в EQFLORER!\n\n' +
+        '👋 Добро пожаловать в AutoMaker Spread Bot!\n\n' +
         '❌ Ваш профиль не найден в системе.\n\n' +
         'Для регистрации пожалуйста обратитесь к администратору или используйте веб-интерфейс.',
         Markup.keyboard([['📱 Меню']]).resize()
@@ -156,17 +156,17 @@ async handleEditTypeOpenPosition(ctx: MyContext) {
 
 Выберите тип открытия позиций:
 
-• *GTC 🎯* - Good Till Cancelled (действует до отмены)
-• *IOC ⚡* - Immediate Or Cancel (немедленно или отмена)
+• *Лимит (GTC) 🎯* - Good Till Cancelled (действует до отмены)
+• *Маркет (IOC) ⚡* - Immediate Or Cancel (немедленно или отмена)
 
 *Рекомендация:*
-• GTC - для лучшего контроля цены входа
-• IOC - для гарантированного открытия
+• Лимит (GTC) - для лучшего контроля цены входа
+• Маркет (IOC) - для гарантированного открытия
   `.trim();
 
   const buttons = Markup.inlineKeyboard([
-    [Markup.button.callback('🎯 GTC ордер', 'set_type_open_position_LIMIT')],
-    [Markup.button.callback('⚡ IOC ордер', 'set_type_open_position_MARKET')],
+    [Markup.button.callback('🎯 Лимит (GTC)', 'set_type_open_position_LIMIT')],
+    [Markup.button.callback('⚡ Маркет (IOC)', 'set_type_open_position_MARKET')],
     [Markup.button.callback('❌ Отмена', 'edit_profile')]
   ]);
 
@@ -209,7 +209,7 @@ async handleSetTypeOpenPosition(ctx: MyContext) {
     
     await this.usersService.update(user.id, { type_open_position: typeNumber });
     
-    const typeText = type === 'LIMIT' ? 'Лимит 🎯' : 'Маркет ⚡';
+    const typeText = type === 'LIMIT' ? 'Лимит (GTC) 🎯' : 'Маркет (IOC) ⚡';
     await ctx.answerCbQuery(`✅ Тип открытия установлен: ${typeText}`);
     
     // Возвращаемся к меню редактирования
@@ -243,7 +243,7 @@ async handleSetTypeOpenPosition(ctx: MyContext) {
     ]).resize();
 
     await ctx.reply(
-      '🏠 Главное меню EQFLORER\n\nВыберите действие:',
+      '🏠 Главное меню AutoMaker Spread Bot\n\nВыберите действие:',
       menu
     );
   }
@@ -286,16 +286,16 @@ async handleViewProfile(ctx: MyContext) {
 
     // Определяем текстовые значения для новых полей
     const fillMarginText = user.fill_margin ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
-    const typeOpenPositionText = user.type_open_position === 1 ? 'GTC' :'IOC' 
+    const typeOpenPositionText = user.type_open_position === 1 ? 'Лимит (GTC) 🎯' :' Маркет (IOC) ⚡' 
                                
 
     const profileText = `
-👤 *Ваш профиль EQFLORER*
+👤 *Ваш профиль AutoMaker Spread Bot*
 
 📱 *Telegram ID:* ${escapeMarkdown(user.tg_id)}
 ⚡ *Плечо:* ${escapeMarkdown(user.leverage)}x
 📈 *Мин\\. спред:* ${escapeMarkdown(user.min_spread)}%
-📉 *Макс\\. спред:* ${escapeMarkdown(user.max_spread)}
+📉 *Макс\\. спред:* ${user.max_spread ? `${escapeMarkdown(user.max_spread)}%` : 'не установлен'}
 💰 *Позиция:* $${escapeMarkdown(user.value_in_position)}
 🏢 *MCAP:* $${escapeMarkdown(user.mcap.toLocaleString())}
 💧 *Ликвидность:* $${escapeMarkdown(user.liquidity.toLocaleString())}
@@ -361,7 +361,7 @@ async handleViewProfile(ctx: MyContext) {
       });
 
       const message = `
-📋 *Управление списками EQFLORER*
+📋 *Управление списками AutoMaker Spread Bot*
 
 🚫 *Черный список:* ${blacklistCount} символов
 ✅ *Белый список:* ${whitelistCount} символов
@@ -461,7 +461,7 @@ async handleViewProfile(ctx: MyContext) {
           if (item.network) {
             message += `\n   🌐 Сеть: ${item.network}`;
           }
-          message += `\n   🗑️ Удалить: /remove_${listType}_${item.id}\n\n`;
+          message += `\n\n`;
         });
       }
 
@@ -668,7 +668,7 @@ ${listIcon} *Добавление символа в ${listName}*
     
     // Определяем текстовые значения для новых полей
     const fillMarginText = user.fill_margin ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
-    const typeOpenPositionText = user.type_open_position === 1 ? 'GTC' : 'IOC'
+    const typeOpenPositionText = user.type_open_position === 1 ? 'Лимит (GTC) 🎯' : 'Мартке (IOC) ⚡'
 
     const buttons = Markup.inlineKeyboard([
       [Markup.button.callback('⚡ Плечо', 'edit_leverage')],
@@ -695,7 +695,7 @@ ${listIcon} *Добавление символа в ${listName}*
 
     if (ctx.callbackQuery) {
       await ctx.editMessageText(
-        '⚙️ *Редактирование настроек EQFLORER*\n\nВыберите параметр для изменения:',
+        '⚙️ *Редактирование настроек AutoMaker Spread Bot*\n\nВыберите параметр для изменения:',
         { 
           parse_mode: 'Markdown' as const,
           ...buttons 
@@ -703,7 +703,7 @@ ${listIcon} *Добавление символа в ${listName}*
       );
     } else {
       await ctx.reply(
-        '⚙️ *Редактирование настроек EQFLORER*\n\nВыберите параметр для изменения:',
+        '⚙️ *Редактирование настроек AutoMaker Spread Bot*\n\nВыберите параметр для изменения:',
         { 
           parse_mode: 'Markdown' as const,
           ...buttons 
