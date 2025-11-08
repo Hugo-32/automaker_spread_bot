@@ -668,7 +668,7 @@ ${listIcon} *Добавление символа в ${listName}*
     
     // Определяем текстовые значения для новых полей
     const fillMarginText = user.fill_margin ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
-    const typeOpenPositionText = user.type_open_position === 1 ? 'Лимит (GTC) 🎯' : 'Мартке (IOC) ⚡'
+    const typeOpenPositionText = user.type_open_position === 1 ? 'Лимит (GTC) 🎯' : 'Маркет (IOC) ⚡'
 
     const buttons = Markup.inlineKeyboard([
       [Markup.button.callback('⚡ Плечо', 'edit_leverage')],
