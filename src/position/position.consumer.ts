@@ -7,6 +7,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { LockService } from '../common/lock.service';
 import { ConfigService } from '@nestjs/config';
 import { PositionTrackerService } from './position-tracker.service';
+import { networkMapping } from '../market-data/constants';
 import axios from 'axios';
 @Injectable()
 export class PositionWsConsumer implements OnModuleInit {
@@ -42,32 +43,32 @@ export class PositionWsConsumer implements OnModuleInit {
       this.handleSpread(payload).catch(err => this.logger.error(err));
     });
     
-    // Слушаем тестовые события
-    this.eventEmitter.on('test', (data: any) => {
-      this.logger.log(`🧪 Test event received:`, data);
-    });
     
     this.logger.log('✅ PositionWsConsumer: EventEmitter listener started');
   }
 
-  private async handleSpread(payload: SpreadEventPayload) {
-    this.logger.log(`[${payload.event}] ${payload.symbol} ${payload.direction} spread=${payload.spread.toFixed(2)}%`);
+private async handleSpread(payload: SpreadEventPayload) {
+  this.logger.log(`[${payload.event}] ${payload.symbol} ${payload.direction} spread=${payload.spread.toFixed(2)}%`);
 
-    try {
-      const activeUsers = await this.prisma.user.findMany({
-        where: { active: true },
-      });
+  try {
+    const users = await this.prisma.user.findMany({ where: { active: true } });
 
-      for (const user of activeUsers) {
-        console.log('userTGGGG', user);
-        
-        await this.processUserSpread(user, payload);
+
+    const results = await Promise.allSettled(
+      users.map(user => this.processUserSpread(user, payload))
+    );
+
+
+    results.forEach((r, i) => {
+      if (r.status === 'rejected') {
+        this.logger.error(`processUserSpread fail for tg=${users[i].tg_id}: ${r.reason?.message || r.reason}`);
       }
-    } catch (error) {
-      this.logger.error('Ошибка обработки спреда:', error);
-    }
+    });
+  } catch (err) {
+    this.logger.error('Ошибка обработки спреда:', err);
   }
-  
+}
+
 
 private async sendMessage(message: string, chatId: string): Promise<number | null> {
   if (!chatId) {
@@ -111,6 +112,85 @@ private async sendMessage(message: string, chatId: string): Promise<number | nul
  public normalizeSymbolKey(s: string): string {
   return (s || '').trim().toUpperCase().replace(/_USDT$/, '');
 }
+
+private formatSpreadMessage(payload: SpreadEventPayload): string {
+  const absoluteSpread = Math.abs(payload.spread);
+  const direction = payload.direction;
+  const emoji = absoluteSpread > 10 ? ' 🔥' : '';
+
+  const slug = networkMapping.get(payload.network.toLowerCase()) ?? payload.network.toLowerCase();
+
+  const mexcUrl = `https://futures.mexc.com/exchange/${payload.symbol}_USDT`;
+  const dexUrl = `https://dexscreener.com/${slug}/${payload.contract}`;
+  const swapUrl = this.getSwapUrl(payload.network, payload.dexId, payload.contract);
+
+  const vol = payload.volume ?? {};
+  const v24 = Number(vol.h24 ?? 0);
+  const v6  = Number(vol.h6  ?? 0);
+  const v1  = Number(vol.h1  ?? 0);
+  const v5m = Number(vol.m5  ?? 0);
+
+  let message = `<code>${payload.symbol}</code> | ${absoluteSpread.toFixed(2)}% | ${direction}${emoji}\n\n`;
+  message += `<b>Price <a href="${mexcUrl}">MEXC</a>:</b> $${payload.futurePrice}\n`;
+  message += `<b>Price <a href="${dexUrl}">Dexscreener</a>:</b> $${payload.spotPrice}\n\n`;
+  message += `<b>CA:</b> <code>${payload.contract}</code>\n`;
+  message += `<b>Chain:</b> <code>${payload.network.toLowerCase()}</code>\n`;
+  if (swapUrl) message += `<b>Swap:</b> <a href="${swapUrl}">${payload.dexId || 'DEX'}</a>\n\n`;
+
+  const volParts: string[] = [];
+  if (v5m > 0) volParts.push(`5m - $${v5m.toLocaleString('en-US')}`);
+  if (v1  > 0) volParts.push(`1h - $${v1.toLocaleString('en-US')}`);
+  if (v6  > 0) volParts.push(`6h - $${v6.toLocaleString('en-US')}`);
+  if (v24 > 0) volParts.push(`24h - $${v24.toLocaleString('en-US')}`);
+
+  const lines: string[] = [];
+  if (volParts.length) lines.push(`<b>DEX Vol: </b>${volParts.join(' | ')}`);
+  if (payload.liquidity) lines.push(`<b>DEX Liq: </b>$${Number(payload.liquidity).toLocaleString('en-US')}`);
+  if (payload.marketCap) lines.push(`<b>DEX MCap: </b>$${Number(payload.marketCap).toLocaleString('en-US')}`);
+  
+  message += `<blockquote>${lines.join('\n')}</blockquote>\n\n`;
+
+  message += `<b>Links:</b> <a href="https://t.me/dca_track">DCA Tracker</a> | <a href="https://t.me/automaker_main">Channel</a>`
+
+  return message;
+}
+
+private getSwapUrl(network: string, dexId?: string, contract?: string): string {
+  if (!contract) return '';
+  const net = String(network).toLowerCase();
+  const chainSlug = {
+    eth: 'ethereum',
+    arb: 'arbitrum',
+    base: 'base',
+    matic: 'polygon',
+    bsc: 'bsc',
+  }[net] ?? net;
+
+  // Uniswap v2/v3 на основных EVM сетях
+  if (dexId && /uniswap/i.test(dexId)) {
+    return `https://app.uniswap.org/swap?outputCurrency=${contract}&chain=${chainSlug}`;
+  }
+
+  // PancakeSwap (BSC)
+  if (dexId && /pancake|pcs/i.test(dexId)) {
+    return `https://pancakeswap.finance/swap?outputCurrency=${contract}`;
+  }
+
+  // QuickSwap (Polygon)
+  if (dexId && /quickswap/i.test(dexId)) {
+    return `https://quickswap.exchange/#/swap?outputCurrency=${contract}`;
+  }
+
+  // Sushi (универсально, при необходимости)
+  if (dexId && /sushi/i.test(dexId)) {
+    return `https://www.sushi.com/swap?outputCurrency=${contract}`;
+  }
+
+  // Fallback — страница пары на Dexscreener
+  const slug = networkMapping.get(net) ?? net;
+  return `https://dexscreener.com/${slug}/${contract}`;
+}
+
 private readonly allowCloseIfExchangeHasPosition = true;
 
 private async processUserSpread(user: any, payload: SpreadEventPayload) {
@@ -145,7 +225,8 @@ private async processUserSpread(user: any, payload: SpreadEventPayload) {
 
     if (payload.event === 'SPREAD_ALERT') {
       const baseOk = await this.checkUserFilters(user, payload);
-    if (!baseOk) return;
+      if (!baseOk) return;
+      
       const lockKey = `open:user:${user.id}`;
       await this.lock.withLock(lockKey, async () => {
         const ok = await this.recheckMaxPositionsWithPending(user);
@@ -418,6 +499,12 @@ private async openPositionForUser(user: any, payload: SpreadEventPayload) {
 
         if (existingPosition) {
           this.logger.log(`⏭️ Пропускаем открытие ${payload.symbol} для ${user.tg_id} - позиция уже открыта и fill_margin=false`);
+          if (user.tg_id && user.tg_id !== 'undefined') {
+            await this.sendMessage(
+              `⚠️ Позиция по ${payload.symbol}_USDT не открыта: позиция уже существует и fill_margin выключен`,
+              user.tg_id
+            );
+          }
           return;
         }
       }
@@ -445,6 +532,12 @@ private async openPositionForUser(user: any, payload: SpreadEventPayload) {
       
       if (!detail || !detail.data || !detail.data[0]) {
         this.logger.error(`❌ Не удалось получить детали для ${payload.symbol}_USDT`);
+        if (user.tg_id && user.tg_id !== 'undefined') {
+          await this.sendMessage(
+            `❌ Позиция по ${payload.symbol}_USDT не открыта: не удалось получить детали инструмента`,
+            user.tg_id
+          );
+        }
         return;
       }
       
@@ -452,6 +545,12 @@ private async openPositionForUser(user: any, payload: SpreadEventPayload) {
       this.logger.log(`⚙️ Используется max_diff=${user.max_diff}%, entryPrice=${entryPrice}`);
     } catch (error) {
       this.logger.error(`❌ Ошибка получения деталей для ${payload.symbol}:`, error.message);
+      if (user.tg_id && user.tg_id !== 'undefined') {
+        await this.sendMessage(
+          `❌ Позиция по ${payload.symbol}_USDT не открыта: ошибка получения деталей - ${error.message}`,
+          user.tg_id
+        );
+      }
       return;
     }
   }
@@ -462,10 +561,22 @@ private async openPositionForUser(user: any, payload: SpreadEventPayload) {
     volume = await this.calculatePositionSize(user, payload);
     if (volume <= 0) {
       this.logger.error(`❌ Рассчитанный объем равен 0 или отрицательный для ${payload.symbol}`);
+      if (user.tg_id && user.tg_id !== 'undefined') {
+        await this.sendMessage(
+          `❌ Позиция по ${payload.symbol}_USDT не открыта: рассчитанный объем равен 0 или отрицательный`,
+          user.tg_id
+        );
+      }
       return;
     }
   } catch (error) {
     this.logger.error(`❌ Ошибка расчета объема для ${payload.symbol}:`, error.message);
+    if (user.tg_id && user.tg_id !== 'undefined') {
+      await this.sendMessage(
+        `❌ Позиция по ${payload.symbol}_USDT не открыта: ошибка расчета объема - ${error.message}`,
+        user.tg_id
+      );
+    }
     return;
   }
   //type - 3 - ioc
@@ -482,6 +593,12 @@ private async openPositionForUser(user: any, payload: SpreadEventPayload) {
   };
 
   this.logger.log(`🎯 Открытие позиции для ${user.tg_id}:`, orderData);
+
+  // Отправляем сообщение о спреде, по которому открывается позиция
+  if (user.tg_id && user.tg_id !== 'undefined') {
+    const spreadMessage = this.formatSpreadMessage(payload);
+    await this.sendMessage(spreadMessage, user.tg_id);
+  }
 
   try {
     const result = await this.mexcService.openPosition(
@@ -506,12 +623,19 @@ private async openPositionForUser(user: any, payload: SpreadEventPayload) {
       return;
     }
     
-    const message = `🎯 Открыта позиция:\n` +
+    // Проверяем успешность открытия позиции
+    const isSuccess = result && (result.success !== false);
+    const statusMessage = isSuccess 
+      ? `✅ Позиция открыта успешно`
+      : `⚠️ Позиция открыта с предупреждением`;
+    
+    const message = `${statusMessage}\n\n` +
                    `• Символ: ${payload.symbol}_USDT\n` +
                    `• Направление: ${payload.direction}\n` +
                    `• Объем: ${orderData.vol}\n` +
                    `• Плечо: ${user.leverage}x\n` +
                    `• Fill Margin: ${user.fill_margin ? 'ВКЛ' : 'ВЫКЛ'}\n` +
+                   (entryPrice ? `• Цена входа: ${entryPrice}\n` : '') +
                    `• Результат: ${JSON.stringify(result)}`;
     
     await this.sendMessage(message, user.tg_id);
@@ -523,8 +647,9 @@ private async openPositionForUser(user: any, payload: SpreadEventPayload) {
   } catch (error) {
     this.logger.error(`❌ Ошибка открытия позиции для ${user.tg_id}:`, error.message);
     
-    if (user.tg_id) {
-      const errorMessage = `❌ Ошибка открытия позиции ${payload.symbol}_USDT:\n${error.message}`;
+    if (user.tg_id && user.tg_id !== 'undefined') {
+      const errorMessage = `❌ Позиция не открыта: ${payload.symbol}_USDT\n\n` +
+                          `Причина: ${error.message}`;
       await this.sendMessage(errorMessage, user.tg_id);
     }
   }
@@ -537,7 +662,6 @@ private async setTakeProfitStopLoss(user: any, payload: SpreadEventPayload, posi
     const symbol = payload.symbol + '_USDT';
     const leverage = user.leverage;
 
-    await new Promise(resolve => setTimeout(resolve, 1000));
 
     const detail = await this.mexcService.getDetail(webKey, proxyConfig, symbol);
     
@@ -559,7 +683,6 @@ private async setTakeProfitStopLoss(user: any, payload: SpreadEventPayload, posi
       if (!position) {
         attempts++;
         this.logger.log(`⏳ Позиция не найдена, попытка ${attempts}/${maxAttempts}`);
-        await new Promise(resolve => setTimeout(resolve, 1000));
       }
     }
 
@@ -577,13 +700,12 @@ private async setTakeProfitStopLoss(user: any, payload: SpreadEventPayload, posi
 
     // Устанавливаем Take Profit если настроен
     if (user.take_profit) {
-      await new Promise(resolve => setTimeout(resolve, 1000));
+
       await this.setTakeProfit(user, payload, avgPrice, leverage, detail, symbol, webKey, proxyConfig);
     }
   
     // Устанавливаем Stop Loss если настроен
     if (user.stop_loss) {
-      await new Promise(resolve => setTimeout(resolve, 1000));
       await this.setStopLoss(user, payload, avgPrice, leverage, detail, symbol, webKey, proxyConfig);
     }
   
@@ -658,21 +780,13 @@ private async setTakeProfit(user: any, payload: SpreadEventPayload, avgPrice: nu
     this.logger.log(`🎯 Установка Take Profit для ${user.tg_id}:`, tpObj);
 
     const tpRes = await this.mexcService.openPosition(tpObj, webKey, proxyConfig);
-
-    const message = `🎯 Установка тейк профита:\n` +
-                   `• Символ: ${payload.symbol}_USDT\n` +
-                   `• Направление: ${payload.direction}\n` +
-                   `• Объем: ${tpObj.vol}\n` +
-                   `• Цена: ${tpPrice}\n` +
-                   `• Плечо: ${user.leverage}x\n` +
-                   `• Результат: ${JSON.stringify(tpRes)}`;
+    if(tpRes.success === 'false')
+    {
+          const message = `🎯 Ошибка при установлении тейк профита:\n` +
+                   `• Результат: ${JSON.stringify(tpRes) + JSON.stringify(tpObj)}`;
 
     await this.sendMessage(message, user.tg_id);
 
-    if (!tpRes || !tpRes.success) {
-      this.logger.error(`❌ Не удалось выставить TP для ${symbol}:`, tpRes);
-    } else {
-      this.logger.log(`✅ Take Profit установлен для ${user.tg_id}`);
     }
 
   } catch (error) {
@@ -720,16 +834,15 @@ private async setTakeProfit(user: any, payload: SpreadEventPayload, avgPrice: nu
         
         // Здесь нужно вызвать метод для изменения Stop Loss
         const slRes = await this.mexcService.modifyStopLoss(slObj, webKey, proxyConfig);
-
-                  const message = `🎯 Установка стоп лосса:\n` +
-                   `• Символ: ${payload.symbol}_USDT\n` +
-                   `• Направление: ${payload.direction}\n` +
-                   `• Объем: ${slObj.stopLossVolume}\n` +
-                   `• Плечо: ${user.leverage}x\n` +
+    if(slRes.success === 'false')
+    {
+                  const message = `🎯 Ошибка при установлении стоп лосса:\n` +
                    `• Результат: ${JSON.stringify(slRes) + JSON.stringify(slObj)}`;
     
     await this.sendMessage(message, user.tg_id);
-        console.log("ОТВЕТ СТОП-ЛОСС",slRes)
+
+    }
+
         
       } else {
         this.logger.log(`⚠️ Ордер не найден для установки Stop Loss для ${symbol}`);

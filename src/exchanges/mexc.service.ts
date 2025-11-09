@@ -364,6 +364,8 @@ export class MexcService {
         throw error;
       }
     }
+
+
   
     async openPosition(obj: any, web_key: string, proxyConfig: string) {
       try {
@@ -486,6 +488,32 @@ export class MexcService {
         return response.data;
       } catch (error) {
         this.logger.error('Ошибка при выставлении план-ордера:', error.message);
+        throw error;
+      }
+    }
+
+    async getWeekPNL(pnlObj: any, web_key: string, proxyConfig: string) {
+      try {
+  
+        const agent = this.createProxyAgent(proxyConfig);
+        const sign = this.mexc_crypto(web_key, pnlObj);
+  
+        const response = await firstValueFrom(
+          this.httpService.post(
+            'https://futures.mexc.com/api/v1/private/account/asset/analysis/calendar/daily/v3',
+            pnlObj,
+            {
+              headers: getRandomHeaders(web_key, sign),
+              httpsAgent: agent,
+              timeout: 5000,
+            },
+          ),
+        );
+  
+        this.logger.log('Успешное получение данных о пнл');
+        return response.data;
+      } catch (error) {
+        this.logger.error('Ошибка при получении данных о пнл:', error.message);
         throw error;
       }
     }

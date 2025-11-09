@@ -1,46 +1,20 @@
 {
   "1": {
-    "ELIZAOS": {
-      "symbol": "ELIZAOS",
-      "contract": "0xea17Df5Cf6D172224892B5477A16ACb111182478",
+    "AIA": {
+      "symbol": "AIA",
+      "contract": "0x48a18A4782b65a0fBed4dcA608BB28038B7bE339",
       "network": "BSC",
-      "openedAt": 1762503366480,
+      "openedAt": 1762702252635,
       "userId": 1,
       "tgId": "387687069"
     },
-    "BAGWORK": {
-      "symbol": "BAGWORK",
-      "contract": "7Pnqg1S6MYrL6AP1ZXcToTHfdBbTB77ze6Y33qBBpump",
-      "network": "SOL",
-      "openedAt": 1762503428227,
+    "PTB": {
+      "symbol": "PTB",
+      "contract": "0x95C9B514566fbD224Dc2037F5914eB8ab91c9201",
+      "network": "BSC",
+      "openedAt": 1762702259512,
       "userId": 1,
       "tgId": "387687069"
-    },
-    "MEMERUSH": {
-      "symbol": "MEMERUSH",
-      "contract": "0x4444B1e4De34Df52cF91E30cc7c0336Ee03D7c1B",
-      "network": "BSC",
-      "openedAt": 1762503455415,
-      "userId": 1,
-      "tgId": "387687069"
-    }
-  },
-  "2": {
-    "ELIZAOS": {
-      "symbol": "ELIZAOS",
-      "contract": "0xea17Df5Cf6D172224892B5477A16ACb111182478",
-      "network": "BSC",
-      "openedAt": 1762503378129,
-      "userId": 2,
-      "tgId": "786827638"
-    },
-    "BAGWORK": {
-      "symbol": "BAGWORK",
-      "contract": "7Pnqg1S6MYrL6AP1ZXcToTHfdBbTB77ze6Y33qBBpump",
-      "network": "SOL",
-      "openedAt": 1762503420300,
-      "userId": 2,
-      "tgId": "786827638"
     }
   }
 }

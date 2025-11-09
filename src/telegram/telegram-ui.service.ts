@@ -72,12 +72,18 @@ export class TelegramUIService implements OnModuleInit {
     // Редактирование данных
     this.bot.action('edit_profile', this.handleEditProfile.bind(this));
     
-    // Управление списками
-    this.bot.action('manage_lists', this.handleManageLists.bind(this));
-    this.bot.action('view_blacklist', this.handleViewBlacklist.bind(this));
-    this.bot.action('view_whitelist', this.handleViewWhitelist.bind(this));
-    this.bot.action('add_to_blacklist', this.handleAddToBlacklist.bind(this));
-    this.bot.action('add_to_whitelist', this.handleAddToWhitelist.bind(this));
+  // Главное меню списков
+  this.bot.action('manage_lists', this.handleManageLists.bind(this));
+
+  // Новые подменю
+  this.bot.action('whitelist_menu', this.handleWhitelistMenu.bind(this));
+  this.bot.action('blacklist_menu', this.handleBlacklistMenu.bind(this));
+
+  // Просмотр/добавление уже есть у тебя:
+  this.bot.action('view_blacklist', this.handleViewBlacklist.bind(this));
+  this.bot.action('view_whitelist', this.handleViewWhitelist.bind(this));
+  this.bot.action('add_to_blacklist', this.handleAddToBlacklist.bind(this));
+  this.bot.action('add_to_whitelist', this.handleAddToWhitelist.bind(this));
     this.bot.action(/remove_from_(blacklist|whitelist)_(\d+)/, this.handleRemoveFromList.bind(this));
     this.bot.action(/list_(blacklist|whitelist)_page_(\d+)/, this.handleListPage.bind(this));
       this.bot.action('toggle_fill_margin', this.handleToggleFillMargin.bind(this));
@@ -221,6 +227,39 @@ async handleSetTypeOpenPosition(ctx: MyContext) {
   }
 }
 
+async handleWhitelistMenu(ctx: MyContext) {
+  const msg = `
+✅ *Действия с белым списком*
+
+Что сделать?
+`.trim();
+
+  const kb = Markup.inlineKeyboard([
+    [Markup.button.callback('👁️ Просмотреть белый список', 'view_whitelist')],
+    [Markup.button.callback('➕ Добавить в белый список', 'add_to_whitelist')],
+    [Markup.button.callback('🔙 Назад', 'manage_lists')],
+  ]);
+
+  await ctx.editMessageText(msg, { parse_mode: 'Markdown' as const, ...kb });
+}
+
+async handleBlacklistMenu(ctx: MyContext) {
+  const msg = `
+🚫 *Действия с черным списком*
+
+Что сделать?
+`.trim();
+
+  const kb = Markup.inlineKeyboard([
+    [Markup.button.callback('👁️ Просмотреть черный список', 'view_blacklist')],
+    [Markup.button.callback('➕ Добавить в черный список', 'add_to_blacklist')],
+    [Markup.button.callback('🔙 Назад', 'manage_lists')],
+  ]);
+
+  await ctx.editMessageText(msg, { parse_mode: 'Markdown' as const, ...kb });
+}
+
+
   async showMainMenu(ctx: MyContext) {
     const tgId = ctx.from?.id.toString();
     let statusIcon = '🔴';
@@ -238,8 +277,7 @@ async handleSetTypeOpenPosition(ctx: MyContext) {
 
     const menu = Markup.keyboard([
       [`${statusIcon}`],
-      ['👤 Мой профиль', '⚙️ Настройки'],
-      ['📋 Управление списками'],
+      ['👤 Мой профиль', '⚙️ Настройки']
     ]).resize();
 
     await ctx.reply(
@@ -342,60 +380,48 @@ async handleViewProfile(ctx: MyContext) {
   }
 }
 
-  async handleManageLists(ctx: MyContext) {
-    const tgId = ctx.from?.id.toString();
-    if (!tgId) {
-      await ctx.reply('❌ Не удалось определить ваш Telegram ID');
-      return;
-    }
-
-    try {
-      const user = await this.usersService.findByTgId(tgId);
-      
-      const blacklistCount = await this.prisma.blacklist.count({
-        where: { userId: user.id }
-      });
-      
-      const whitelistCount = await this.prisma.whitelist.count({
-        where: { userId: user.id }
-      });
-
-      const message = `
-📋 *Управление списками AutoMaker Spread Bot*
-
-🚫 *Черный список:* ${blacklistCount} символов
-✅ *Белый список:* ${whitelistCount} символов
-
-*Логика работы:*
-• 🚫 Черный список — блокирует указанные символы
-• ✅ Белый список — разрешает ТОЛЬКО указанные символы
-• Если белый список пустой — разрешены все символы (кроме черного списка)
-
-Выберите действие:
-      `.trim();
-
-      const buttons = Markup.inlineKeyboard([
-        [Markup.button.callback('🚫 Просмотреть черный список', 'view_blacklist')],
-        [Markup.button.callback('✅ Просмотреть белый список', 'view_whitelist')],
-        [Markup.button.callback('➕ Добавить в черный список', 'add_to_blacklist')],
-        [Markup.button.callback('➕ Добавить в белый список', 'add_to_whitelist')],
-        [Markup.button.callback('🔙 Назад к профилю', 'view_profile')],
-        [Markup.button.callback('🏠 Главное меню', 'main_menu')]
-      ]);
-
-      if (ctx.callbackQuery) {
-        await ctx.editMessageText(message, { 
-          parse_mode: 'Markdown' as const,
-          ...buttons 
-        });
-      } else {
-        await ctx.replyWithMarkdown(message, buttons);
-      }
-    } catch (error) {
-      this.logger.error('Error managing lists:', error);
-      await ctx.reply('❌ Ошибка при загрузке списков');
-    }
+async handleManageLists(ctx: MyContext) {
+  const tgId = ctx.from?.id.toString();
+  if (!tgId) {
+    await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+    return;
   }
+
+  try {
+    const user = await this.usersService.findByTgId(tgId);
+
+    const [blacklistCount, whitelistCount] = await Promise.all([
+      this.prisma.blacklist.count({ where: { userId: user.id } }),
+      this.prisma.whitelist.count({ where: { userId: user.id } }),
+    ]);
+
+    const msg = `
+📋 *Управление списками*
+
+• 🚫 Черный список: ${blacklistCount}
+• ✅ Белый список: ${whitelistCount}
+
+Выберите, с каким списком работать:
+`.trim();
+
+    const kb = Markup.inlineKeyboard([
+      [Markup.button.callback('✅ Действия с белым списком', 'whitelist_menu')],
+      [Markup.button.callback('🚫 Действия с черным списком', 'blacklist_menu')],
+      [Markup.button.callback('🔙 Назад к профилю', 'view_profile')],
+      [Markup.button.callback('🏠 Главное меню', 'main_menu')],
+    ]);
+
+    if (ctx.callbackQuery) {
+      await ctx.editMessageText(msg, { parse_mode: 'Markdown' as const, ...kb });
+    } else {
+      await ctx.replyWithMarkdown(msg, kb);
+    }
+  } catch (e) {
+    this.logger.error('Error managing lists:', e);
+    await ctx.reply('❌ Ошибка при загрузке списков');
+  }
+}
+
 
   async handleViewBlacklist(ctx: MyContext) {
     await this.showList(ctx, 'blacklist', 0);
@@ -807,8 +833,7 @@ ${examples[field]}
           '✅ Бот выключен 🔴\n\nБот был успешно остановлен.',
           Markup.keyboard([
             ['Выключен 🔴'],
-            ['👤 Мой профиль', '⚙️ Настройки'],
-            ['📋 Управление списками'],
+            ['👤 Мой профиль', '⚙️ Настройки']
           ]).resize()
         );
         return;
@@ -844,8 +869,7 @@ ${examples[field]}
             `Данные аккаунта загружены успешно.`,
             Markup.keyboard([
               ['Включен 🟢'],
-              ['👤 Мой профиль', '⚙️ Настройки'],
-              ['📋 Управление списками'],
+              ['👤 Мой профиль', '⚙️ Настройки']
             ]).resize()
           );
         } else {
@@ -926,8 +950,7 @@ ${examples[field]}
               'Бот готов к работе.',
               Markup.keyboard([
                 [`${statusIcon}`],
-                ['👤 Мой профиль', '⚙️ Настройки'],
-                ['📋 Управление списками'],
+                ['👤 Мой профиль', '⚙️ Настройки']
               ]).resize()
             );
           } else {
@@ -1033,7 +1056,7 @@ ${examples[field]}
       ctx.session.action = undefined;
       
       await ctx.reply('✅ Настройка успешно обновлена!');
-      await this.handleViewProfile(ctx);
+      await this.handleEditProfile(ctx);
       
     } catch (error) {
       this.logger.error(`Error updating user field ${field}:`, error);

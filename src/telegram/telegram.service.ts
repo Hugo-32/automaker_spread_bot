@@ -7,8 +7,8 @@ export class TelegramService {
   private readonly botToken = '8413309374:AAGWQSV27M7p1deYSpEoLIQz_KSOe0DDJaA';
   private readonly chatId = '-1003156224934';
 
-  async sendMessage(message: string): Promise<void> {
-    await this.sendMessageGetId(message);
+  async sendMessage(message: string,chatId:string='-1003156224934'): Promise<void> {
+    await this.sendMessageGetId(message,chatId);
   }
 
   async editMessageText(messageId: number, text: string): Promise<boolean> {
@@ -34,8 +34,8 @@ export class TelegramService {
     return `https://t.me/c/${channelId}/${messageId}`;
   }
 
-  async sendMessageGetId(message: string): Promise<number | null> {
-    if (!this.botToken || !this.chatId) {
+  async sendMessageGetId(message: string,chatId:string='-1003156224934'): Promise<number | null> {
+    if (!this.botToken || !chatId) {
       this.logger.warn('Telegram bot token or chat ID not configured');
       return null;
     }
@@ -43,7 +43,7 @@ export class TelegramService {
     try {
       const url = `https://api.telegram.org/bot${this.botToken}/sendMessage`;
       const response = await axios.post(url, {
-        chat_id: this.chatId,
+        chat_id: chatId,
         text: message,
         parse_mode: 'HTML',
         disable_web_page_preview: true,

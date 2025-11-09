@@ -1,3 +1,4 @@
+import { ScheduleModule } from '@nestjs/schedule';
 import { Module } from '@nestjs/common';
 import { AppController } from './app.controller';
 import { ConfigModule } from '@nestjs/config';
@@ -11,19 +12,19 @@ import { RealtimeModule } from './realtime/realtime.module';
 import { PositionModule } from './position/position.module';
 import { HttpModule } from '@nestjs/axios';
 import { UsersModule } from './users/users.module';
-import { ScheduleModule } from '@nestjs/schedule';
-import { ReportsModule } from './report/report.module';
+
+import { ReportsModule } from './reports/reports.module';   // <-- ВАЖНО
 
 @Module({
   imports: [
+    ScheduleModule.forRoot(),
     ConfigModule.forRoot(),
+    ReportsModule,
     HttpModule,
     RealtimeModule, // EventEmitterService будет доступен через RealtimeModule
     PositionModule,
     MexcModule,
     UsersModule,
-    ScheduleModule.forRoot(),
-    ReportsModule,
   ],
   controllers: [AppController, DexScreenerController],
   providers: [AppService, DexScreenerService, TelegramService, TelegramUIService],

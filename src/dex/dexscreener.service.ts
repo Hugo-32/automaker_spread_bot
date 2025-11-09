@@ -136,55 +136,84 @@ export class DexScreenerService implements OnModuleInit {
     }
   }
 
-  // Новый метод для проверки нужно ли отправлять спред
-  private shouldSendSpread(spread: Spread): boolean {
-    const key = `${spread.contract}_${spread.network}`;
-    const previousSpread = this.sentSpreads.get(key);
-    const now = Date.now();
 
-    if (previousSpread?.closed) {
-      this.sentSpreads.delete(key);
-    }
+private shouldSendSpread(spread: Spread): boolean {
+  const key = `${spread.contract}_${spread.network}`;
+  const prev = this.sentSpreads.get(key);
+  const now = Date.now();
 
-    // Если это новый спред - отправляем
-    if (!previousSpread || previousSpread.closed) {
-      this.sentSpreads.set(key, {
-        symbol: spread.symbol,
-        contract: spread.contract,
-        spread: spread.spread,
-        timestamp: now,
-        sentMessages: 1
-      });
-      return true;
-    }
+  // если была закрыта — начинаем новый трек
+  if (prev?.closed) this.sentSpreads.delete(key);
 
-    // Проверяем изменение спреда более чем на 5%
-    const spreadChange = Math.abs(spread.spread - previousSpread.spread);
-    const shouldSendDueToChange = spreadChange >= this.SPREAD_CHANGE_THRESHOLD;
+  // Новый спред — шлём
+  if (!prev || prev.closed) {
+    this.sentSpreads.set(key, {
+      symbol: spread.symbol,
+      contract: spread.contract,
+      spread: spread.spread,
+      timestamp: now,
+      sentMessages: 1,
+      closed: false,
+      messages: [],
+    });
+    return true;
+  }
 
-    // Проверяем не превышен ли лимит сообщений
-    const underMessageLimit = previousSpread.sentMessages < this.MAX_MESSAGES_PER_TOKEN;
+  const prevVal = prev.spread;
+  const currVal = spread.spread;
+  const prevAbs = Math.abs(prevVal);
+  const currAbs = Math.abs(currVal);
 
-    if (shouldSendDueToChange && underMessageLimit) {
-      // Обновляем запись
-      this.sentSpreads.set(key, {
-        ...previousSpread,
-        spread: spread.spread,
-        timestamp: now,
-        sentMessages: previousSpread.sentMessages + 1
-      });
-      return true;
-    }
-
-    // Логируем почему не отправляем
-    if (!shouldSendDueToChange) {
-      this.logger.debug(`Пропускаем ${spread.symbol}: изменение спреда ${spreadChange.toFixed(2)}% < ${this.SPREAD_CHANGE_THRESHOLD}%`);
-    } else if (!underMessageLimit) {
-      this.logger.debug(`Пропускаем ${spread.symbol}: превышен лимит сообщений (${this.MAX_MESSAGES_PER_TOKEN})`);
-    }
-
+  // 1) Если схлопнулся — не шлём алерт (replyOnSpreadEnd это обработает)
+  if (currAbs <= this.END_SPREAD_THRESHOLD) {
+    this.logger.debug(`↔ ${spread.symbol}: схлопывание ${currAbs.toFixed(2)}% ≤ ${this.END_SPREAD_THRESHOLD}% — не шлём`);
     return false;
   }
+
+  // 2) Если знак поменялся:
+  if (Math.sign(prevVal) !== Math.sign(currVal)) {
+    // маленькая величина — тоже считаем как схлопывание
+    if (currAbs <= this.END_SPREAD_THRESHOLD) {
+      this.logger.debug(`↔ ${spread.symbol}: смена знака, но величина мала — не шлём`);
+      return false;
+    }
+    // Значимая смена направления: разрешаем отправку (при лимите сообщений)
+    if (prev.sentMessages < this.MAX_MESSAGES_PER_TOKEN) {
+      this.sentSpreads.set(key, {
+        ...prev,
+        spread: currVal,
+        timestamp: now,
+        sentMessages: prev.sentMessages + 1,
+      });
+      return true;
+    }
+    this.logger.debug(`Пропускаем ${spread.symbol}: лимит сообщений (${this.MAX_MESSAGES_PER_TOKEN})`);
+    return false;
+  }
+
+  // 3) Тот же знак: шлём ТОЛЬКО если модуль ВЫРОС на порог
+  const deltaAbs = currAbs - prevAbs;            // рост по модулю
+  const underLimit = prev.sentMessages < this.MAX_MESSAGES_PER_TOKEN;
+
+  if (deltaAbs >= this.SPREAD_CHANGE_THRESHOLD && underLimit) {
+    this.sentSpreads.set(key, {
+      ...prev,
+      spread: currVal,
+      timestamp: now,
+      sentMessages: prev.sentMessages + 1,
+    });
+    return true;
+  }
+
+  // Если стало МЕНЬШЕ по модулю — молчим
+  if (deltaAbs < 0) {
+    this.logger.debug(`↓ ${spread.symbol}: ${prevAbs.toFixed(2)}% → ${currAbs.toFixed(2)}% (уменьшение) — не шлём`);
+  } else {
+    this.logger.debug(`≈ ${spread.symbol}: рост по модулю ${deltaAbs.toFixed(2)}п.п. < ${this.SPREAD_CHANGE_THRESHOLD} — не шлём`);
+  }
+  return false;
+}
+
 
   private async replyOnSpreadEnd(
     data: Record<string, any[]>,
