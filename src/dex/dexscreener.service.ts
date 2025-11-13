@@ -251,7 +251,7 @@ private shouldSendSpread(spread: Spread): boolean {
 `⚖️ <code>${symbol}</code> prices have leveled off to ${absSpread.toFixed(2)}%\n\n` +
 `<b> <a href="${mexcUrl}">MEXC</a>:</b> $${Number(current.futurePriceNum).toFixed(4)} | ` +
 `<b><a href="${dexUrl}">Dexscreener</a>:</b> $${Number(current.spotPrice).toFixed(4)}\n\n` +
-`<b>Links:</b> <a href="https://t.me/dca_track">DCA Tracker</a> | <a href="https://t.me/automaker_main">Channel</a>`;
+`<b>Links:</b> <a href="https://t.me/automaker_main">Channel</a> | <a href="https://t.me/dca_track">DCA Tracker</a>`;
 
           const replyId = await this.telegramService.sendReply(msg, replyTargetId);
           if (replyId !== null) {
@@ -502,7 +502,7 @@ private shouldSendSpread(spread: Spread): boolean {
     
     message += `<blockquote>${lines.join('\n')}</blockquote>\n\n`;
 
-    message += `<b>Links:</b> <a href="https://t.me/dca_track">DCA Tracker</a> | <a href="https://t.me/automaker_main">Channel</a>`
+    message += `<b>Links:</b> <a href="https://t.me/automaker_main">Channel</a> | <a href="https://t.me/dca_track">DCA Tracker</a>`
 
     return message;
   }

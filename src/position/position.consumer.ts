@@ -70,7 +70,7 @@ private async handleSpread(payload: SpreadEventPayload) {
 }
 
 
-private async sendMessage(message: string, chatId: string): Promise<number | null> {
+private async sendMessage(message: string, chatId: string, replyMarkup?: any): Promise<number | null> {
   if (!chatId) {
     this.logger.warn('Chat ID not provided');
     return null;
@@ -86,12 +86,18 @@ private async sendMessage(message: string, chatId: string): Promise<number | nul
 
   try {
     const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
-    const response = await axios.post(url, {
+    const payload: Record<string, any> = {
       chat_id: chatId,
       text: message,
       parse_mode: 'HTML',
       disable_web_page_preview: true,
-    });
+    };
+
+    if (replyMarkup) {
+      payload.reply_markup = replyMarkup;
+    }
+
+    const response = await axios.post(url, payload);
 
     const msgId = Number(response?.data?.result?.message_id ?? null);
     this.logger.log(`Telegram message sent to ${chatId}: ${response.status}, id=${msgId}`);
@@ -206,11 +212,16 @@ private async processUserSpread(user: any, payload: SpreadEventPayload) {
     this.invalidateWebkeyCache(user.id);
 
     if (user.tg_id) {
-      await this.sendMessage(
-        `⚠️ Ваш webkey больше не валиден. Бот был автоматически остановлен.\n\n` +
-        `Пожалуйста, обновите webkey.`,
-        user.tg_id
-      );
+      const message =
+        `⚠️ Ваш webkey больше не валиден. Бот автоматически остановлен.\n\n` +
+        `Нажмите кнопку ниже, чтобы обновить webkey и снова запустить бота.`;
+      const keyboard = {
+        inline_keyboard: [
+          [{ text: '🔄 Обновить webkey', callback_data: 'start_webkey_update' }],
+          [{ text: '🏠 Главное меню', callback_data: 'main_menu' }],
+        ],
+      };
+      await this.sendMessage(message, user.tg_id, keyboard);
     }
     return; 
   }

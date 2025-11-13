@@ -14,6 +14,8 @@ interface MySession {
   tempData?: any;
   listType?: 'blacklist' | 'whitelist';
   currentPage?: number;
+  uiMessageId?: number;
+  hasReplyKeyboard?: boolean;
 }
 
 interface MyContext<U extends Update = Update> extends Context<U> {
@@ -61,14 +63,15 @@ export class TelegramUIService implements OnModuleInit {
     
     // Главное меню
     this.bot.command('menu', this.showMainMenu.bind(this));
+    // Баланс + позиции
+    this.bot.action('refresh_balance_positions', this.handleBalancePositions.bind(this));
     
     // Просмотр профиля
     this.bot.action('view_profile', this.handleViewProfile.bind(this));
     
-    // Обработчик кнопки "Статус"
-    this.bot.hears('Выключен 🔴', this.handleStatus.bind(this));
-
-    this.bot.hears('Включен 🟢', this.handleStatus.bind(this));
+    // Обработчик переключения статуса
+    this.bot.action('toggle_status', this.handleStatus.bind(this));
+    this.bot.action('start_webkey_update', this.handleStartWebkeyUpdate.bind(this));
     // Редактирование данных
     this.bot.action('edit_profile', this.handleEditProfile.bind(this));
     
@@ -89,6 +92,10 @@ export class TelegramUIService implements OnModuleInit {
       this.bot.action('toggle_fill_margin', this.handleToggleFillMargin.bind(this));
   this.bot.action('edit_type_open_position', this.handleEditTypeOpenPosition.bind(this));
   this.bot.action(/set_type_open_position_(.+)/, this.handleSetTypeOpenPosition.bind(this));
+  
+  // Обработчики для подменю
+  this.bot.action('edit_spreads', this.handleEditSpreads.bind(this));
+  this.bot.action('edit_volumes', this.handleEditVolumes.bind(this));
     
     // Обработчики для каждого поля
     this.bot.action(/edit_(.+)/, this.handleEditField.bind(this));
@@ -104,6 +111,9 @@ export class TelegramUIService implements OnModuleInit {
     
     // Обновление статистики
     this.bot.action('update_stats', this.handleUpdateStats.bind(this));
+
+    // Обновление баланса и позиций
+    
   }
 
   async handleStart(ctx: MyContext) {
@@ -118,14 +128,16 @@ export class TelegramUIService implements OnModuleInit {
       // Проверяем, есть ли пользователь в базе
       await this.usersService.findByTgId(tgId);
       await this.showMainMenu(ctx);
+      await this.ensureMainReplyKeyboard(ctx);
     } catch (error) {
       // Пользователь не найден - предлагаем зарегистрироваться
       await ctx.reply(
         '👋 Добро пожаловать в AutoMaker Spread Bot!\n\n' +
         '❌ Ваш профиль не найден в системе.\n\n' +
         'Для регистрации пожалуйста обратитесь к администратору или используйте веб-интерфейс.',
-        Markup.keyboard([['📱 Меню']]).resize()
+        Markup.keyboard([['🏠 Главное меню']]).resize()
       );
+      ctx.session.hasReplyKeyboard = true;
     }
   }
   async handleToggleFillMargin(ctx: MyContext) {
@@ -162,17 +174,17 @@ async handleEditTypeOpenPosition(ctx: MyContext) {
 
 Выберите тип открытия позиций:
 
-• *Лимит (GTC) 🎯* - Good Till Cancelled (действует до отмены)
-• *Маркет (IOC) ⚡* - Immediate Or Cancel (немедленно или отмена)
+• *GTC 🎯* - Good Till Cancelled (действует до отмены)
+• *IOC ⚡* - Immediate Or Cancel (немедленно или отмена)
 
 *Рекомендация:*
-• Лимит (GTC) - для лучшего контроля цены входа
-• Маркет (IOC) - для гарантированного открытия
+• GTC - для лучшего контроля цены входа
+• IOC - для гарантированного открытия
   `.trim();
 
   const buttons = Markup.inlineKeyboard([
-    [Markup.button.callback('🎯 Лимит (GTC)', 'set_type_open_position_LIMIT')],
-    [Markup.button.callback('⚡ Маркет (IOC)', 'set_type_open_position_MARKET')],
+    [Markup.button.callback('🎯 GTC', 'set_type_open_position_LIMIT')],
+    [Markup.button.callback('⚡ IOC', 'set_type_open_position_MARKET')],
     [Markup.button.callback('❌ Отмена', 'edit_profile')]
   ]);
 
@@ -215,7 +227,7 @@ async handleSetTypeOpenPosition(ctx: MyContext) {
     
     await this.usersService.update(user.id, { type_open_position: typeNumber });
     
-    const typeText = type === 'LIMIT' ? 'Лимит (GTC) 🎯' : 'Маркет (IOC) ⚡';
+    const typeText = type === 'LIMIT' ? 'GTC 🎯' : 'IOC ⚡';
     await ctx.answerCbQuery(`✅ Тип открытия установлен: ${typeText}`);
     
     // Возвращаемся к меню редактирования
@@ -240,7 +252,10 @@ async handleWhitelistMenu(ctx: MyContext) {
     [Markup.button.callback('🔙 Назад', 'manage_lists')],
   ]);
 
-  await ctx.editMessageText(msg, { parse_mode: 'Markdown' as const, ...kb });
+  await this.renderUiMessage(ctx, msg, { ...kb });
+  if (ctx.callbackQuery) {
+    await ctx.answerCbQuery();
+  }
 }
 
 async handleBlacklistMenu(ctx: MyContext) {
@@ -256,34 +271,57 @@ async handleBlacklistMenu(ctx: MyContext) {
     [Markup.button.callback('🔙 Назад', 'manage_lists')],
   ]);
 
-  await ctx.editMessageText(msg, { parse_mode: 'Markdown' as const, ...kb });
+  await this.renderUiMessage(ctx, msg, { ...kb });
+  if (ctx.callbackQuery) {
+    await ctx.answerCbQuery();
+  }
 }
 
 
   async showMainMenu(ctx: MyContext) {
     const tgId = ctx.from?.id.toString();
-    let statusIcon = '🔴';
-    
-    // Получаем статус пользователя для отображения иконки
-    if (tgId) {
-      try {
-        const user = await this.usersService.findByTgId(tgId);
-        statusIcon = user.active ? 'Включен 🟢' : 'Выключен 🔴';
-      } catch (error) {
-        // Если не удалось получить пользователя, используем иконку по умолчанию
-        this.logger.warn('Could not get user status for menu icon');
-      }
+    if (!tgId) {
+      await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+      return;
     }
 
-    const menu = Markup.keyboard([
-      [`${statusIcon}`],
-      ['👤 Мой профиль', '⚙️ Настройки']
-    ]).resize();
+    try {
+      const user = await this.usersService.findByTgId(tgId);
+      const statusLabel = user.active ? '🟢 Включен' : '🔴 Выключен';
 
-    await ctx.reply(
-      '🏠 Главное меню AutoMaker Spread Bot\n\nВыберите действие:',
-      menu
-    );
+      const statusMessage = ctx.session.tempData?.statusMessage;
+      ctx.session.tempData = undefined;
+
+      const baseText = '🏠 Главное меню AutoMaker Spread Bot\n\nВыберите действие:';
+      const menuText = statusMessage ? `${statusMessage}\n\n${baseText}` : baseText;
+      const buttons = Markup.inlineKeyboard([
+        [Markup.button.callback(statusLabel, 'toggle_status')],
+        [Markup.button.callback('👤 Мой профиль', 'view_profile')],
+        [Markup.button.callback('⚙️ Настройки', 'edit_profile')],
+        [Markup.button.callback('📋 Управление списками', 'manage_lists')],
+        [Markup.button.callback('💼 Баланс + позиции', 'refresh_balance_positions')],
+      ]);
+
+      await this.renderUiMessage(ctx, menuText, { ...buttons });
+      if (ctx.callbackQuery) {
+        await ctx.answerCbQuery();
+      }
+      await this.ensureMainReplyKeyboard(ctx);
+    } catch (error) {
+      this.logger.warn('Could not get user status for menu icon');
+
+      const buttons = Markup.inlineKeyboard([
+        [Markup.button.callback('👤 Мой профиль', 'view_profile')],
+        [Markup.button.callback('⚙️ Настройки', 'edit_profile')],
+        [Markup.button.callback('📋 Управление списками', 'manage_lists')],
+        [Markup.button.callback('💼 Баланс + позиции', 'refresh_balance_positions')], // Новая кнопка
+      ]);
+
+      await this.renderUiMessage(ctx, '🏠 Главное меню AutoMaker Spread Bot\n\nВыберите действие:', { ...buttons });
+      if (ctx.callbackQuery) {
+        await ctx.answerCbQuery();
+      }
+    }
   }
 
 async handleViewProfile(ctx: MyContext) {
@@ -324,7 +362,7 @@ async handleViewProfile(ctx: MyContext) {
 
     // Определяем текстовые значения для новых полей
     const fillMarginText = user.fill_margin ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
-    const typeOpenPositionText = user.type_open_position === 1 ? 'Лимит (GTC) 🎯' :' Маркет (IOC) ⚡' 
+    const typeOpenPositionText = user.type_open_position === 1 ? 'GTC 🎯' :'IOC ⚡' 
                                
 
     const profileText = `
@@ -339,14 +377,14 @@ async handleViewProfile(ctx: MyContext) {
 💧 *Ликвидность:* $${escapeMarkdown(user.liquidity.toLocaleString())}
 
 📊 *Объемы:*
-\\- 5м: ${user.vol_5m ? `$${escapeMarkdown(user.vol_5m.toLocaleString())}` : 'не установлен'}
-\\- 1ч: ${user.vol_1h ? `$${escapeMarkdown(user.vol_1h.toLocaleString())}` : 'не установлен'}
-\\- 24ч: ${user.vol_24h ? `$${escapeMarkdown(user.vol_24h.toLocaleString())}` : 'не установлен'}
+*5м:* ${user.vol_5m ? `$${escapeMarkdown(user.vol_5m.toLocaleString())}` : 'не установлен'}
+*1ч:* ${user.vol_1h ? `$${escapeMarkdown(user.vol_1h.toLocaleString())}` : 'не установлен'}
+*24ч:* ${user.vol_24h ? `$${escapeMarkdown(user.vol_24h.toLocaleString())}` : 'не установлен'}
 
 *Макс\\. кол-во позиций:* ${escapeMarkdown(user.max_count_positions)}
-*Процент проскальзывания:* ${escapeMarkdown(user.max_diff)}
-*Стоп-лосс:* ${escapeMarkdown(user.stop_loss)}
-*Тейк-профит:* ${escapeMarkdown(user.take_profit)}
+*Процент проскальзывания:* ${user.max_diff ? `${escapeMarkdown(user.max_diff.toLocaleString())}%` : 'не установлен'}
+*Тейк профит от DEX цены:* ${user.take_profit ? `${escapeMarkdown(user.take_profit.toLocaleString())}%` : 'не установлен'}
+*Стоп-лосс:* ${user.stop_loss ? `${escapeMarkdown(user.stop_loss.toLocaleString())}%` : 'не установлен'}
 
 🔄 *Прокси:* ${escapeMarkdown(user.proxy)}
 
@@ -354,8 +392,8 @@ async handleViewProfile(ctx: MyContext) {
 *🎯 Тип открытия:* ${typeOpenPositionText}
 
 📋 *Списки:*
-\\- 🚫 Черный список: ${blacklistCount} символов
-\\- ✅ Белый список: ${whitelistCount} символов
+🚫 *Черный список:* ${blacklistCount} символов
+✅ *Белый список:* ${whitelistCount} символов
 
 *Обновлено:* ${escapeMarkdown(user.updatedAt.toLocaleString('ru-RU'))}
     `.trim();
@@ -366,13 +404,9 @@ async handleViewProfile(ctx: MyContext) {
       [Markup.button.callback('🏠 Главное меню', 'main_menu')]
     ]);
 
+    await this.renderUiMessage(ctx, profileText, { ...buttons });
     if (ctx.callbackQuery) {
-      await ctx.editMessageText(profileText, { 
-        parse_mode: 'Markdown' as const,
-        ...buttons 
-      });
-    } else {
-      await ctx.replyWithMarkdown(profileText, buttons);
+      await ctx.answerCbQuery();
     }
   } catch (error) {
     this.logger.error(`Error finding user with tgId ${tgId}:`, error);
@@ -395,7 +429,10 @@ async handleManageLists(ctx: MyContext) {
       this.prisma.whitelist.count({ where: { userId: user.id } }),
     ]);
 
-    const msg = `
+    const statusMessage = ctx.session.tempData?.statusMessage;
+    ctx.session.tempData = undefined;
+
+    const baseMessage = `
 📋 *Управление списками*
 
 • 🚫 Черный список: ${blacklistCount}
@@ -403,18 +440,18 @@ async handleManageLists(ctx: MyContext) {
 
 Выберите, с каким списком работать:
 `.trim();
+    const msg = statusMessage ? `${statusMessage}\n\n${baseMessage}` : baseMessage;
 
     const kb = Markup.inlineKeyboard([
       [Markup.button.callback('✅ Действия с белым списком', 'whitelist_menu')],
       [Markup.button.callback('🚫 Действия с черным списком', 'blacklist_menu')],
-      [Markup.button.callback('🔙 Назад к профилю', 'view_profile')],
+      [Markup.button.callback('👤 Мой профиль', 'view_profile')],
       [Markup.button.callback('🏠 Главное меню', 'main_menu')],
     ]);
 
+    await this.renderUiMessage(ctx, msg, { ...kb });
     if (ctx.callbackQuery) {
-      await ctx.editMessageText(msg, { parse_mode: 'Markdown' as const, ...kb });
-    } else {
-      await ctx.replyWithMarkdown(msg, kb);
+      await ctx.answerCbQuery();
     }
   } catch (e) {
     this.logger.error('Error managing lists:', e);
@@ -521,20 +558,23 @@ async handleManageLists(ctx: MyContext) {
         buttons.push(paginationButtons);
       }
 
+      const backButtonText = listType === 'blacklist' 
+        ? '🔙 Назад к черному списку' 
+        : '🔙 Назад к белому списку';
+      const backButtonAction = listType === 'blacklist' 
+        ? 'blacklist_menu' 
+        : 'whitelist_menu';
+      
       buttons.push([
         Markup.button.callback('➕ Добавить символ', `add_to_${listType}`),
-        Markup.button.callback('🔙 Назад к спискам', 'manage_lists')
+        Markup.button.callback(backButtonText, backButtonAction)
       ]);
 
       const keyboard = Markup.inlineKeyboard(buttons);
 
+      await this.renderUiMessage(ctx, message, { ...keyboard });
       if (ctx.callbackQuery) {
-        await ctx.editMessageText(message, { 
-          parse_mode: 'Markdown' as const,
-          ...keyboard 
-        });
-      } else {
-        await ctx.replyWithMarkdown(message, keyboard);
+        await ctx.answerCbQuery();
       }
     } catch (error) {
       this.logger.error(`Error showing ${listType}:`, error);
@@ -579,7 +619,8 @@ async handleManageLists(ctx: MyContext) {
     const listName = listType === 'blacklist' ? 'черный список' : 'белый список';
     const listIcon = listType === 'blacklist' ? '🚫' : '✅';
 
-    const message = `
+    const statusMessage = ctx.session.tempData?.statusMessage;
+    const baseMessage = `
 ${listIcon} *Добавление символа в ${listName}*
 
 Введите данные в формате:
@@ -595,18 +636,17 @@ ${listIcon} *Добавление символа в ${listName}*
 • *КОНТРАКТ* - опционально (адрес контракта)
 • *СЕТЬ* - опционально (eth, bsc, base, solana...)
     `.trim();
+    const message = statusMessage ? `${statusMessage}\n\n${baseMessage}` : baseMessage;
+    ctx.session.tempData = undefined;
 
+    const cancelAction = listType === 'blacklist' ? 'blacklist_menu' : 'whitelist_menu';
     const buttons = Markup.inlineKeyboard([
-      [Markup.button.callback('❌ Отмена', 'manage_lists')]
+      [Markup.button.callback('❌ Отмена', cancelAction)]
     ]);
 
+    await this.renderUiMessage(ctx, message, { ...buttons });
     if (ctx.callbackQuery) {
-      await ctx.editMessageText(message, { 
-        parse_mode: 'Markdown' as const,
-        ...buttons 
-      });
-    } else {
-      await ctx.replyWithMarkdown(message, buttons);
+      await ctx.answerCbQuery();
     }
   }
 
@@ -694,53 +734,97 @@ ${listIcon} *Добавление символа в ${listName}*
     
     // Определяем текстовые значения для новых полей
     const fillMarginText = user.fill_margin ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
-    const typeOpenPositionText = user.type_open_position === 1 ? 'Лимит (GTC) 🎯' : 'Маркет (IOC) ⚡'
+    const typeOpenPositionText = user.type_open_position === 1 ? 'GTC 🎯' : 'IOC ⚡';
+
+    const statusMessage = ctx.session.tempData?.statusMessage;
+    ctx.session.tempData = undefined;
 
     const buttons = Markup.inlineKeyboard([
-      [Markup.button.callback('⚡ Плечо', 'edit_leverage')],
-      [Markup.button.callback('📈 Мин. спред', 'edit_min_spread')],
-      [Markup.button.callback('📉 Макс. спред', 'edit_max_spread')],
-      [Markup.button.callback('💰 Размер позиции', 'edit_value_in_position')],
-      [Markup.button.callback('🏢 MCAP', 'edit_mcap')],
-      [Markup.button.callback('💧 Ликвидность', 'edit_liquidity')],
-      [Markup.button.callback('📊 Объем 5м', 'edit_vol_5m')],
-      [Markup.button.callback('📊 Объем 1ч', 'edit_vol_1h')],
-      [Markup.button.callback('📊 Объем 24ч', 'edit_vol_24h')],
-      [Markup.button.callback('🔄 Прокси', 'edit_proxy')],
-      [Markup.button.callback('🔄 Макс. кол-во позиций', 'edit_max_count_positions')],
-      [Markup.button.callback('🔄 Процент проскальзывания', 'edit_max_diff')],
-      [Markup.button.callback('🔄 Стоп-лосс', 'edit_stop_loss')],
-      [Markup.button.callback('🔄 Тейк-профит', 'edit_take_profit')],
-      // Новые кнопки для управления дополнительными полями
-      [Markup.button.callback(`💰 Доливка маржи: ${fillMarginText}`, 'toggle_fill_margin')],
-      [Markup.button.callback(`🎯 Тип открытия: ${typeOpenPositionText}`, 'edit_type_open_position')],
-      [Markup.button.callback('📋 Управление списками', 'manage_lists')],
-      [Markup.button.callback('🔙 Назад к профилю', 'view_profile')],
-      [Markup.button.callback('🏠 Главное меню', 'main_menu')]
+      [
+        Markup.button.callback('⚡ Плечо', 'edit_leverage'),
+        Markup.button.callback('💰 Размер позиции', 'edit_value_in_position'),
+      ],
+      [
+        Markup.button.callback('📊 Мин/Макс спред', 'edit_spreads'),
+        Markup.button.callback('📊 Объемы', 'edit_volumes'),
+      ],
+      [
+        Markup.button.callback('🏢 MCAP', 'edit_mcap'),
+        Markup.button.callback('💧 Ликвидность', 'edit_liquidity'),
+      ],
+      [
+        Markup.button.callback('🔄 Макс. кол-во позиций', 'edit_max_count_positions'),
+        Markup.button.callback('🔄 Процент проскальзывания', 'edit_max_diff'),
+      ],
+      [
+        Markup.button.callback('🔄 Стоп-лосс', 'edit_stop_loss'),
+        Markup.button.callback('🔄 Тейк профит от DEX цены', 'edit_take_profit'),
+      ],
+      [
+        Markup.button.callback('🔄 Прокси', 'edit_proxy'),
+      ],
+      [
+        Markup.button.callback(`💰 Доливка маржи: ${fillMarginText}`, 'toggle_fill_margin'),
+      ],
+      [
+        Markup.button.callback(`🎯 Тип открытия: ${typeOpenPositionText}`, 'edit_type_open_position'),
+      ],
+      [
+        Markup.button.callback('📋 Управление списками', 'manage_lists'),
+      ],
+      [Markup.button.callback('👤 Мой профиль', 'view_profile')],
+      [Markup.button.callback('🏠 Главное меню', 'main_menu')],
     ]);
 
+    const baseMessage = '⚙️ *Редактирование настроек*\n\nВыберите параметр для изменения:';
+    const message = statusMessage ? `${statusMessage}\n\n${baseMessage}` : baseMessage;
+
+    await this.renderUiMessage(ctx, message, { ...buttons });
     if (ctx.callbackQuery) {
-      await ctx.editMessageText(
-        '⚙️ *Редактирование настроек AutoMaker Spread Bot*\n\nВыберите параметр для изменения:',
-        { 
-          parse_mode: 'Markdown' as const,
-          ...buttons 
-        }
-      );
-    } else {
-      await ctx.reply(
-        '⚙️ *Редактирование настроек AutoMaker Spread Bot*\n\nВыберите параметр для изменения:',
-        { 
-          parse_mode: 'Markdown' as const,
-          ...buttons 
-        }
-      );
+      await ctx.answerCbQuery();
     }
   } catch (error) {
     this.logger.error('Error loading user for edit profile:', error);
     await ctx.reply('❌ Ошибка при загрузке профиля');
   }
 }
+
+  async handleEditSpreads(ctx: MyContext) {
+    const message = '📊 *Редактирование спредов*\n\nВыберите параметр для изменения:';
+    const buttons = Markup.inlineKeyboard([
+      [
+        Markup.button.callback('📈 Мин. спред', 'edit_min_spread'),
+        Markup.button.callback('📉 Макс. спред', 'edit_max_spread'),
+      ],
+      [Markup.button.callback('🔙 Назад к настройкам', 'edit_profile')],
+    ]);
+
+    await this.renderUiMessage(ctx, message, { parse_mode: 'Markdown' as const, ...buttons });
+    if (ctx.callbackQuery) {
+      await ctx.answerCbQuery();
+    }
+  }
+
+  async handleEditVolumes(ctx: MyContext) {
+    const message = '📊 *Редактирование объемов*\n\nВыберите параметр для изменения:';
+    const buttons = Markup.inlineKeyboard([
+      [
+        Markup.button.callback('📊 Объем 5м', 'edit_vol_5m'),
+      ],
+      [
+        Markup.button.callback('📊 Объем 1ч', 'edit_vol_1h'),
+      ],
+      [
+        Markup.button.callback('📊 Объем 24ч', 'edit_vol_24h'),
+      ],
+      [Markup.button.callback('🔙 Назад к настройкам', 'edit_profile')],
+    ]);
+
+    await this.renderUiMessage(ctx, message, { parse_mode: 'Markdown' as const, ...buttons });
+    if (ctx.callbackQuery) {
+      await ctx.answerCbQuery();
+    }
+  }
 
   async handleEditField(ctx: MyContext) {
   if (!ctx.callbackQuery || !('data' in ctx.callbackQuery)) {
@@ -757,104 +841,77 @@ ${listIcon} *Добавление символа в ${listName}*
   const field = match[1];
   
   // Пропускаем специальные поля, которые обрабатываются отдельно
-  if (field === 'fill_margin' || field === 'type_open_position') {
+  if (field === 'fill_margin' || field === 'type_open_position' || field === 'spreads' || field === 'volumes') {
     return; // Эти поля обрабатываются отдельными обработчиками
   }
   
   ctx.session.action = `editing_${field}`;
   
-  const fieldLabels: { [key: string]: string } = {
-    leverage: '⚡ Кредитное плечо',
-    min_spread: '📈 Минимальный спред',
-    max_spread: '📉 Максимальный спред',
-    value_in_position: '💰 Размер позиции (USD)',
-    mcap: '🏢 Рыночная капитализация (MCAP)',
-    liquidity: '💧 Ликвидность',
-    vol_5m: '📊 Объем за 5 минут',
-    vol_1h: '📊 Объем за 1 час',
-    vol_24h: '📊 Объем за 24 часа',
-    proxy: '🔄 Прокси сервер',
-    max_count_positions: '🔄 Макс. кол-во позиций',
-    max_diff: '🔄 Процент проскальзывания',
-    stop_loss: '🔄 Стоп-лосс',
-    take_profit: '🔄 Тейк-профит',
+  const message = this.buildFieldPrompt(field);
+
+  ctx.session.tempData = {
+    ...(ctx.session.tempData ?? {}),
+    fieldPrompt: message,
   };
 
-  const examples: { [key: string]: string } = {
-    leverage: 'Пример: 10 (от 1 до 100)',
-    min_spread: 'Пример: 0.5 (в процентах)',
-    max_spread: 'Пример: 5.0 (в процентах)',
-    value_in_position: 'Пример: 1000 (в долларах)',
-    mcap: 'Пример: 50000000',
-    liquidity: 'Пример: 1000000',
-    vol_5m: 'Пример: 50000',
-    vol_1h: 'Пример: 600000',
-    vol_24h: 'Пример: 15000000',
-    proxy: 'Пример: login:password@ip:port',
-    max_count_positions: 'Пример: 3',
-    max_diff: 'Пример: 5',
-    stop_loss: 'Пример: 10',
-    take_profit: 'Пример: 20',
-  };
-
-  const message = `
-✏️ *Редактирование: ${fieldLabels[field]}*
-
-${examples[field]}
-
-Введите новое значение:
-  `.trim();
+  // Определяем, в какое меню возвращаться при отмене
+  let cancelAction = 'edit_profile';
+  if (field === 'min_spread' || field === 'max_spread') {
+    cancelAction = 'edit_spreads';
+  } else if (field === 'vol_5m' || field === 'vol_1h' || field === 'vol_24h') {
+    cancelAction = 'edit_volumes';
+  }
 
   const buttons = Markup.inlineKeyboard([
-    [Markup.button.callback('❌ Отмена', 'edit_profile')]
+    [Markup.button.callback('❌ Отмена', cancelAction)]
   ]);
 
-  await ctx.editMessageText(message, { 
-    parse_mode: 'Markdown' as const,
-    ...buttons 
-  });
+  await this.renderUiMessage(ctx, message, { ...buttons });
+  if (ctx.callbackQuery) {
+    await ctx.answerCbQuery();
+  }
 }
 
   async handleStatus(ctx: MyContext) {
     const tgId = ctx.from?.id.toString();
     
     if (!tgId) {
-      await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+      if (ctx.callbackQuery) {
+        await ctx.answerCbQuery('❌ Не удалось определить ваш Telegram ID', { show_alert: true });
+      } else {
+        await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+      }
       return;
     }
   
     try {
       const user = await this.usersService.findByTgId(tgId);
       
-      // Если пользователь активен и пытается выключить - просто выключаем
+      // Если пользователь активен и пытается выключить - просто выключаем и обновляем меню
       if (user.active) {
         await this.usersService.update(user.id, { active: false });
-        await ctx.reply(
-          '✅ Бот выключен 🔴\n\nБот был успешно остановлен.',
-          Markup.keyboard([
-            ['Выключен 🔴'],
-            ['👤 Мой профиль', '⚙️ Настройки']
-          ]).resize()
-        );
+        if (ctx.callbackQuery) {
+          await ctx.answerCbQuery('✅ Бот выключен');
+        }
+        await this.showMainMenu(ctx);
         return;
       }
       
       // Если пользователь неактивен и пытается включить - проверяем webkey
-      // Проверяем, установлен ли webkey
       if (!user.webkey || user.webkey.trim() === '') {
-        await ctx.reply(
-          '⚠️ Webkey не установлен\n\n' +
-          'Для работы бота необходимо установить webkey.\n' +
-          'Пожалуйста, введите ваш webkey:',
-          Markup.keyboard([['❌ Отмена']]).resize()
-        );
-        
-        ctx.session.action = 'setting_webkey';
+        await this.promptWebkeyUpdate(ctx);
+        if (ctx.callbackQuery) {
+          await ctx.answerCbQuery();
+        }
         return;
       }
   
       // Если webkey есть, проверяем его работоспособность
-      await ctx.reply('🔄 Проверяю работоспособность webkey...');
+      if (ctx.callbackQuery) {
+        await ctx.answerCbQuery('🔄 Проверяю webkey...');
+      } else {
+        await this.renderUiMessage(ctx, '🔄 Проверяю работоспособность webkey...');
+      }
       
       try {
         const userInfo = await this.mexcService.getInfoUser(user.webkey, user.proxy);
@@ -862,37 +919,39 @@ ${examples[field]}
         if (userInfo && userInfo.code === 0) {
           // Webkey работает, включаем бота
           await this.usersService.update(user.id, { active: true });
-          
-          await ctx.reply(
-            '✅ Бот включен 🟢\n\n' +
-            `Webkey работает корректно.\n` +
-            `Данные аккаунта загружены успешно.`,
-            Markup.keyboard([
-              ['Включен 🟢'],
-              ['👤 Мой профиль', '⚙️ Настройки']
-            ]).resize()
-          );
+          ctx.session.tempData = {
+            statusMessage: '✅ Webkey успешно установлен и проверен!\nБот готов к работе.',
+          };
+          if (ctx.callbackQuery) {
+            await ctx.answerCbQuery('✅ Бот включен');
+          }
+          await this.showMainMenu(ctx);
         } else {
           throw new Error('Неверный webkey');
         }
       } catch (error) {
         this.logger.error(`Ошибка при проверке webkey:`, error);
-        
-        // Если webkey невалидный - предлагаем ввести новый прямо здесь
-        await ctx.reply(
-          '❌ Ваш webkey невалиден или истек\n\n' +
-          'Для работы бота необходимо установить рабочий webkey.\n' +
-          'Пожалуйста, введите новый webkey:',
-          Markup.keyboard([['❌ Отмена']]).resize()
-        );
-        
-        // Устанавливаем действие для ввода webkey
-        ctx.session.action = 'setting_webkey';
+        await this.usersService.update(user.id, { active: false }).catch(() => undefined);
+        await this.promptWebkeyUpdate(ctx, '❌ Webkey не прошел проверку. Пожалуйста, введите новый webkey.');
+        if (ctx.callbackQuery) {
+          await ctx.answerCbQuery();
+        }
       }
       
     } catch (error) {
       this.logger.error(`Error handling status:`, error);
-      await ctx.reply('❌ Ошибка при обработке запроса');
+      if (ctx.callbackQuery) {
+        await ctx.answerCbQuery('❌ Ошибка при обработке запроса', { show_alert: true });
+      } else {
+        await ctx.reply('❌ Ошибка при обработке запроса');
+      }
+    }
+  }
+
+  private async handleStartWebkeyUpdate(ctx: MyContext) {
+    await this.promptWebkeyUpdate(ctx);
+    if (ctx.callbackQuery) {
+      await ctx.answerCbQuery();
     }
   }
 
@@ -905,80 +964,62 @@ ${examples[field]}
 
     // Обработка установки webkey
     if (ctx.session.action === 'setting_webkey') {
+      const userMessageId = ctx.message?.message_id;
+      if (userMessageId) {
+        try {
+          await ctx.deleteMessage(userMessageId);
+        } catch (error) {
+          this.logger.warn('handleTextInput(setting_webkey): failed to delete user message', error);
+        }
+      }
+
       if (messageText === '❌ Отмена') {
         ctx.session.action = undefined;
+        ctx.session.tempData = { statusMessage: '❌ Ввод webkey отменен' };
         await this.showMainMenu(ctx);
         return;
       }
 
-      try {
-        const tgId = ctx.from?.id.toString();
-        if (!tgId) {
-          await ctx.reply('❌ Не удалось определить ваш Telegram ID');
-          return;
-        }
+      const tgId = ctx.from?.id.toString();
+      if (!tgId) {
+        await this.renderUiMessage(ctx, '❌ Не удалось определить ваш Telegram ID');
+        return;
+      }
 
+      try {
         const user = await this.usersService.findByTgId(tgId);
         const webkey = messageText.trim();
 
         if (!webkey || webkey.length < 10) {
-          await ctx.reply('❌ Webkey слишком короткий. Пожалуйста, введите корректный webkey:');
+          await this.promptWebkeyUpdate(ctx, '❌ Webkey слишком короткий. Пожалуйста, введите корректный webkey.');
           return;
         }
 
-        // Проверяем webkey ПЕРЕД сохранением в БД
-        await ctx.reply('🔄 Проверяю webkey...');
-        
+        await this.renderUiMessage(ctx, '🔄 Проверяю webkey...');
+
         try {
           const userInfo = await this.mexcService.getInfoUser(webkey, user.proxy);
-          
           if (userInfo && userInfo.code === 0) {
-            // Webkey прошел проверку - только теперь сохраняем в БД
-            await this.usersService.update(user.id, { webkey });
-            
-            // Очищаем кеш валидации webkey для мгновенного эффекта
+            await this.usersService.update(user.id, { webkey, active: true });
             this.positionWsConsumer.invalidateWebkeyCache(user.id);
-            
-            ctx.session.action = undefined;
 
-            const newActiveStatus = user.active;
-          
-            const statusIcon = newActiveStatus ? 'Включен 🟢' : 'Выключен 🔴';
-            
-            await ctx.reply(
-              '✅ Webkey успешно установлен и проверен!\n\n' +
-              'Бот готов к работе.',
-              Markup.keyboard([
-                [`${statusIcon}`],
-                ['👤 Мой профиль', '⚙️ Настройки']
-              ]).resize()
-            );
+            ctx.session.action = undefined;
+            ctx.session.tempData = {
+              statusMessage: '✅ Webkey успешно установлен и проверен! Бот готов к работе.',
+            };
+            await this.showMainMenu(ctx);
           } else {
             throw new Error('Неверный webkey');
           }
         } catch (error) {
           this.logger.error(`Ошибка при проверке webkey:`, error);
-          
-          // Webkey не прошел проверку - НЕ сохраняем, предлагаем ввести новый
-          await ctx.reply(
-            '❌ Webkey не прошел проверку\n\n' +
-            'Возможные причины:\n' +
-            '• Неверный webkey\n' +
-            '• Проблемы с сетью\n' +
-            '• Проблемы с прокси\n\n' +
-            'Пожалуйста, введите корректный webkey:',
-            Markup.keyboard([['❌ Отмена']]).resize()
-          );
-          // Не сбрасываем ctx.session.action, чтобы пользователь мог ввести новый webkey
+          await this.promptWebkeyUpdate(ctx, '❌ Webkey не прошел проверку. Попробуйте снова.');
         }
-        
+
         return;
       } catch (error) {
         this.logger.error(`Error setting webkey:`, error);
-        await ctx.reply(
-          '❌ Ошибка при обработке запроса. Пожалуйста, введите webkey снова:',
-          Markup.keyboard([['❌ Отмена']]).resize()
-        );
+        await this.promptWebkeyUpdate(ctx, '❌ Ошибка при обработке запроса. Пожалуйста, введите webkey снова.');
         return;
       }
     }
@@ -997,19 +1038,29 @@ ${examples[field]}
         await this.handleEditProfile(ctx);
       } else if (messageText === '📋 Управление списками') {
         await this.handleManageLists(ctx);
-      } else if (messageText === '📱 Меню') {
+      } else if (messageText === '🏠 Главное меню') {
         await this.showMainMenu(ctx);
+        await this.ensureMainReplyKeyboard(ctx);
       }
       return;
     }
 
     // Обработка ввода данных для редактирования
     const field = ctx.session.action.replace('editing_', '');
+
+    const userMessageId = ctx.message?.message_id;
+    if (userMessageId) {
+      try {
+        await ctx.deleteMessage(userMessageId);
+      } catch (e) {
+        this.logger.warn('handleTextInput: failed to delete user message', e);
+      }
+    }
     
     try {
       const tgId = ctx.from?.id.toString();
       if (!tgId) {
-        await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+        await this.renderUiMessage(ctx, '❌ Не удалось определить ваш Telegram ID');
         return;
       }
 
@@ -1054,21 +1105,58 @@ ${examples[field]}
       await this.usersService.update(user.id, updateData);
       
       ctx.session.action = undefined;
+      ctx.session.tempData = { statusMessage: '✅ Настройка успешно обновлена!' };
       
-      await ctx.reply('✅ Настройка успешно обновлена!');
-      await this.handleEditProfile(ctx);
+      // Определяем, в какое меню возвращаться
+      if (field === 'min_spread' || field === 'max_spread') {
+        await this.handleEditSpreads(ctx);
+      } else if (field === 'vol_5m' || field === 'vol_1h' || field === 'vol_24h') {
+        await this.handleEditVolumes(ctx);
+      } else {
+        await this.handleEditProfile(ctx);
+      }
       
     } catch (error) {
       this.logger.error(`Error updating user field ${field}:`, error);
-      await ctx.reply('❌ Ошибка при обновлении. Пожалуйста, проверьте введенные данные и попробуйте снова.');
+      const prompt = ctx.session.tempData?.fieldPrompt ?? this.buildFieldPrompt(field);
+      ctx.session.tempData = {
+        ...(ctx.session.tempData ?? {}),
+        fieldPrompt: prompt,
+      };
+      
+      // Определяем, в какое меню возвращаться при отмене
+      let cancelAction = 'edit_profile';
+      if (field === 'min_spread' || field === 'max_spread') {
+        cancelAction = 'edit_spreads';
+      } else if (field === 'vol_5m' || field === 'vol_1h' || field === 'vol_24h') {
+        cancelAction = 'edit_volumes';
+      }
+      
+      const buttons = Markup.inlineKeyboard([
+        [Markup.button.callback('❌ Отмена', cancelAction)]
+      ]);
+      const message = `❌ Ошибка: ${
+        error instanceof Error ? error.message : 'проверьте введенные данные и попробуйте снова.'
+      }\n\n${prompt}`;
+      await this.renderUiMessage(ctx, message, { ...buttons });
     }
+    return;
   }
 
   private async handleAddSymbolInput(ctx: MyContext, messageText: string) {
+    const userMessageId = ctx.message?.message_id;
+    if (userMessageId) {
+      try {
+        await ctx.deleteMessage(userMessageId);
+      } catch (error) {
+        this.logger.warn('handleAddSymbolInput: failed to delete user message', error);
+      }
+    }
+
     try {
       const tgId = ctx.from?.id.toString();
       if (!tgId) {
-        await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+        await this.renderUiMessage(ctx, '❌ Не удалось определить ваш Telegram ID');
         return;
       }
 
@@ -1134,26 +1222,456 @@ ${examples[field]}
       ctx.session.listType = undefined;
 
       const listName = listType === 'blacklist' ? 'черный список' : 'белый список';
-      await ctx.reply(`✅ Символ ${symbol} успешно добавлен в ${listName}!`);
-      
+      ctx.session.tempData = { statusMessage: `✅ Символ ${symbol} успешно добавлен в ${listName}!` };
+
       // Возвращаемся к управлению списками
       await this.handleManageLists(ctx);
       
     } catch (error) {
       this.logger.error(`Error adding symbol to list:`, error);
-      await ctx.reply(`❌ Ошибка при добавлении: ${error.message}\n\nПопробуйте снова:`);
+      ctx.session.tempData = {
+        ...(ctx.session.tempData ?? {}),
+        statusMessage: `❌ Ошибка при добавлении: ${
+          error instanceof Error ? error.message : 'попробуйте снова'
+        }`,
+      };
+      await this.showAddSymbolPrompt(ctx);
     }
   }
 
   async handleCancel(ctx: MyContext) {
     ctx.session.action = undefined;
     ctx.session.listType = undefined;
+    ctx.session.tempData = undefined;
     await this.handleEditProfile(ctx);
   }
 
   async handleUpdateStats(ctx: MyContext) {
     await ctx.answerCbQuery('🔄 Обновление данных...');
     await this.handleViewProfile(ctx);
+  }
+
+private async renderUiMessage(ctx: MyContext, text: string, extra: Record<string, any> = {}) {
+  const chatId = ctx.chat?.id;
+  if (!chatId) {
+    this.logger.warn('renderUiMessage: chat id not found');
+    return;
+  }
+
+  const options = {
+    parse_mode: 'Markdown' as const,
+    ...extra,
+  };
+
+  // Если это callback query и есть сообщение для редактирования
+  if (ctx.callbackQuery && 'message' in ctx.callbackQuery) {
+    const messageId = ctx.callbackQuery.message.message_id;
+    try {
+      await ctx.telegram.editMessageText(
+        chatId,
+        messageId,
+        undefined,
+        text,
+        options,
+      );
+      // Сохраняем ID сообщения для будущих обновлений
+      ctx.session.uiMessageId = messageId;
+      return;
+    } catch (error) {
+      this.logger.warn(
+        'renderUiMessage: failed to edit message, sending new one',
+        error instanceof Error ? error.message : error,
+      );
+      // Если редактирование не удалось, продолжаем отправлять новое сообщение
+    }
+  }
+
+  // Отправляем новое сообщение
+  const sent = await ctx.reply(text, options);
+  ctx.session.uiMessageId = sent.message_id;
+}
+
+private async ensureMainReplyKeyboard(ctx: MyContext) {
+  if (ctx.session.hasReplyKeyboard) return;
+  const kb = Markup.keyboard([['🏠 Главное меню']]).resize();
+  await ctx.reply('⌨️', kb);
+  ctx.session.hasReplyKeyboard = true;
+}
+
+  private formatUsd(n?: number) {
+    if (typeof n !== 'number' || isNaN(n)) return '-';
+    return `$${n.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+  }
+
+  private formatPct(n?: number) {
+    if (typeof n !== 'number' || isNaN(n)) return '-';
+    return `${n.toFixed(2)}%`;
+  }
+
+async handleBalancePositions(ctx: MyContext) {
+  const tgId = ctx.from?.id?.toString();
+  if (!tgId) {
+    await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+    return;
+  }
+
+  try {
+    const user = await this.usersService.findByTgId(tgId);
+    if (!user.webkey || !user.proxy) {
+      const errorMessage = '❌ Webkey или прокси не настроены. Перейдите в настройки и укажите их.';
+      const errorKb = Markup.inlineKeyboard([
+        [Markup.button.callback('⚙️ Настройки', 'edit_profile')],
+        [Markup.button.callback('🏠 Главное меню', 'main_menu')],
+      ]);
+
+      if (ctx.callbackQuery && 'message' in ctx.callbackQuery) {
+        try {
+          await ctx.editMessageText(errorMessage, {
+            parse_mode: 'Markdown' as const,
+            ...errorKb
+          });
+        } catch (editError) {
+          await ctx.reply(errorMessage, errorKb);
+        }
+      } else {
+        await this.renderUiMessage(ctx, errorMessage, { ...errorKb });
+      }
+      return;
+    }
+
+    // Показываем сообщение о загрузке
+    if (ctx.callbackQuery) {
+      await ctx.answerCbQuery('🔄 Получаю баланс и открытые позиции...');
+    }
+
+    const isUpdate = ctx.callbackQuery && 
+                    'data' in ctx.callbackQuery && 
+                    ctx.callbackQuery.data === 'refresh_balance_positions';
+
+    if (!isUpdate) {
+      await this.renderUiMessage(ctx, '🔄 Получаю баланс и открытые позиции...');
+    }
+
+    const [info, positions] = await Promise.all([
+      this.mexcService.getInfoUser(user.webkey, user.proxy),
+      this.mexcService.getOpenPositions(user.webkey, user.proxy),
+    ]);
+
+    if (!info) {
+      throw new Error('Не удалось получить информацию о балансе');
+    }
+
+    const infoData = (info && (info as any).data !== undefined) ? (info as any).data : info;
+    const posData = (positions && (positions as any).data !== undefined) ? (positions as any).data : positions;
+
+    const available = Number(
+      (infoData as any)?.availableBalance ??
+      (infoData as any)?.available_margin ??
+      (infoData as any)?.available ??
+      0
+    );
+    const equity = Number(
+      (infoData as any)?.equity ??
+      (infoData as any)?.marginBalance ??
+      (infoData as any)?.walletBalance ??
+      0
+    );
+    const upnl = Number(
+      (infoData as any)?.unrealizedPNL ??
+      (infoData as any)?.unrealized_profit ??
+      (infoData as any)?.u_pnl ??
+      0
+    );
+
+    const items: any[] =
+      Array.isArray(posData) ? posData :
+      Array.isArray((posData as any)?.positions) ? (posData as any).positions :
+      Array.isArray((posData as any)?.list) ? (posData as any).list :
+      Array.isArray((posData as any)?.data) ? (posData as any).data : [];
+
+    const lines: string[] = [];
+    
+    lines.push('💼 *Баланс и позиции*');
+    lines.push('');
+    lines.push(`• Доступно: ${this.formatUsd(available)}`);
+    lines.push('');
+    lines.push('📂 *Открытые позиции:*');
+
+    if (!items.length) {
+      lines.push('— нет открытых позиций');
+      lines.push('');
+    } else {
+      // Получаем текущие цены для всех символов
+      const symbols = items.map(it => (it as any)?.symbol).filter(Boolean);
+      const pricePromises = symbols.map(symbol => 
+        this.mexcService.getCurrentPrice(symbol, user.proxy).catch(error => {
+          this.logger.warn(`Не удалось получить цену для ${symbol}:`, error);
+          return null;
+        })
+      );
+
+      const prices = await Promise.all(pricePromises);
+      const priceMap = new Map();
+      
+      symbols.forEach((symbol, index) => {
+        if (prices[index] && prices[index].price) {
+          priceMap.set(symbol, Number(prices[index].price));
+        }
+      });
+
+      for (const it of items.slice(0, 15)) {
+        const symbol = String((it as any)?.symbol ?? (it as any)?.currency ?? '-').replace('_USDT', '');
+        const positionType = Number((it as any)?.positionType ?? 1);
+        const side = positionType === 1 ? 'LONG' : 'SHORT';
+        
+        // Используем правильные поля из данных MEXC
+        const holdVol = Number((it as any)?.holdVol ?? 0);
+        const frozenVol = Number((it as any)?.frozenVol ?? 0);
+        const totalVol = holdVol + frozenVol;
+        const openAvgPrice = Number((it as any)?.openAvgPrice ?? (it as any)?.holdAvgPrice ?? 0);
+        const leverage = Number((it as any)?.leverage ?? 1);
+        const liquidatePrice = Number((it as any)?.liquidatePrice ?? 0);
+        const oim = Number((it as any)?.oim ?? 0); // Initial Margin
+
+        // Получаем текущую цену
+        const currentPrice = priceMap.get((it as any)?.symbol) || 0;
+
+        // Рассчитываем PnL правильно
+        let unrealizedPNL = 0;
+        let unrealizedPNLPercent = 0;
+
+        if (openAvgPrice > 0 && currentPrice > 0 && totalVol > 0) {
+          if (side === 'LONG') {
+            unrealizedPNL = totalVol * (currentPrice - openAvgPrice);
+            unrealizedPNLPercent = ((currentPrice - openAvgPrice) / openAvgPrice) * 100;
+          } else { // SHORT
+            unrealizedPNL = totalVol * (openAvgPrice - currentPrice);
+            unrealizedPNLPercent = ((openAvgPrice - currentPrice) / openAvgPrice) * 100;
+          }
+        }
+
+        // Форматируем значения
+        const formattedVol = totalVol > 0 ? totalVol.toString() : '0';
+        const formattedEntry = openAvgPrice > 0 ? openAvgPrice.toFixed(5) : '-';
+        const formattedCurrentPrice = currentPrice > 0 ? currentPrice.toFixed(5) : '-';
+        const formattedLeverage = leverage > 1 ? `${leverage}x` : '1x';
+        const formattedPnL = this.formatUsd(unrealizedPNL);
+        const formattedPnLPercent = unrealizedPNLPercent !== 0 ? 
+          `${Math.abs(unrealizedPNLPercent).toFixed(2)}%` : '0%';
+        const formattedLiquidatePrice = liquidatePrice > 0 ? liquidatePrice.toFixed(5) : '-';
+        const formattedMargin = oim > 0 ? this.formatUsd(oim) : '-';
+
+        // Определяем знак для PnL
+        const pnlSign = unrealizedPNL >= 0 ? '+' : '-';
+        const pnlPercentSign = unrealizedPNLPercent >= 0 ? '+' : '-';
+
+        lines.push(
+          `• *${symbol}* ${side}`
+        );
+        
+        if (totalVol > 0) {
+          lines.push(`  Объем: ${formattedVol}`);
+        }
+        
+        if (openAvgPrice > 0) {
+          lines.push(`  Вход: ${formattedEntry}`);
+        }
+        
+        if (currentPrice > 0) {
+          lines.push(`  Тек. цена: ${formattedCurrentPrice}`);
+        }
+        
+        lines.push(`  Плечо: ${formattedLeverage}`);
+        
+        if (formattedMargin !== '-') {
+          lines.push(`  Маржа: ${formattedMargin}`);
+        }
+        
+        lines.push(`  PnL: ${pnlSign}${this.formatUsd(Math.abs(unrealizedPNL))} (${pnlPercentSign}${formattedPnLPercent})`);
+        
+        if (liquidatePrice > 0) {
+          lines.push(`  Ликвидация: ${formattedLiquidatePrice}`);
+        }
+        
+        lines.push(''); // Пустая строка между позициями
+      }
+      
+      if (items.length > 15) {
+        lines.push(`… и ещё ${items.length - 15} позиций`);
+      }
+    }
+
+    // Добавляем время обновления
+    const now = new Date();
+    lines.push(`🕐 *Обновлено:* ${now.toLocaleString('ru-RU')}`);
+
+    const kb = Markup.inlineKeyboard([
+      [Markup.button.callback('🔄 Обновить', 'refresh_balance_positions')],
+      [Markup.button.callback('🏠 Главное меню', 'main_menu')],
+    ]);
+
+    const messageText = lines.join('\n');
+
+    // Для callback query используем прямое редактирование сообщения
+    if (ctx.callbackQuery && 'message' in ctx.callbackQuery) {
+      try {
+        await ctx.editMessageText(messageText, {
+          parse_mode: 'Markdown' as const,
+          ...kb
+        });
+      } catch (error) {
+        this.logger.warn('Failed to edit message, sending new one:', error);
+        // При ошибке пробуем отправить без Markdown
+        try {
+          await ctx.editMessageText(this.removeMarkdown(messageText), {
+            ...kb
+          });
+        } catch (secondError) {
+          // Если и это не помогло, отправляем новое сообщение
+          await this.renderUiMessage(ctx, messageText, { ...kb });
+        }
+      }
+    } else {
+      // Для обычного вызова используем renderUiMessage
+      await this.renderUiMessage(ctx, messageText, { ...kb });
+    }
+    
+  } catch (error) {
+    this.logger.error('Error in handleBalancePositions:', error);
+    
+    const errorMessage = `❌ Ошибка при получении данных: ${error instanceof Error ? error.message : 'Неизвестная ошибка'}`;
+    const errorKb = Markup.inlineKeyboard([
+      [Markup.button.callback('🔄 Попробовать снова', 'refresh_balance_positions')],
+      [Markup.button.callback('🏠 Главное меню', 'main_menu')],
+    ]);
+
+    // Для callback query редактируем сообщение с ошибкой
+    if (ctx.callbackQuery && 'message' in ctx.callbackQuery) {
+      try {
+        await ctx.editMessageText(errorMessage, {
+          parse_mode: 'Markdown' as const,
+          ...errorKb
+        });
+      } catch (editError) {
+        await ctx.reply(errorMessage, errorKb);
+      }
+    } else {
+      await this.renderUiMessage(ctx, errorMessage, { ...errorKb });
+    }
+    
+    if (ctx.callbackQuery) {
+      await ctx.answerCbQuery('❌ Ошибка при получении данных');
+    }
+  }
+}
+// Добавьте эти вспомогательные методы в класс:
+
+/**
+ * Экранирует специальные символы Markdown
+ */
+private escapeMarkdown(text: string): string {
+  return text.replace(/[_*[\]()~`>#+\-=|{}.!]/g, '\\$&');
+}
+
+/**
+ * Удаляет Markdown разметку из текста
+ */
+private removeMarkdown(text: string): string {
+  return text.replace(/[*_`[\]()]/g, '');
+}
+
+  private getFieldMeta(field: string): { label: string; example?: string } {
+    const fieldLabels: { [key: string]: string } = {
+      leverage: '⚡ Кредитное плечо',
+      min_spread: '📈 Минимальный спред',
+      max_spread: '📉 Максимальный спред',
+      value_in_position: '💰 Размер позиции (USD)',
+      mcap: '🏢 Рыночная капитализация (MCAP)',
+      liquidity: '💧 Ликвидность',
+      vol_5m: '📊 Объем за 5 минут',
+      vol_1h: '📊 Объем за 1 час',
+      vol_24h: '📊 Объем за 24 часа',
+      proxy: '🔄 Прокси сервер',
+      max_count_positions: '🔄 Макс. кол-во позиций',
+      max_diff: '🔄 Процент проскальзывания',
+      stop_loss: '🔄 Стоп-лосс',
+      take_profit: '🔄 Тейк профит от DEX цены',
+    };
+
+    const examples: { [key: string]: string } = {
+      leverage: 'Пример: 10 (от 1 до 100)',
+      min_spread: 'Пример: 0.5 (в процентах)',
+      max_spread: 'Пример: 5.0 (в процентах)',
+      value_in_position: 'Пример: 1000 (в долларах)',
+      mcap: 'Пример: 50000000',
+      liquidity: 'Пример: 1000000',
+      vol_5m: 'Пример: 50000',
+      vol_1h: 'Пример: 600000',
+      vol_24h: 'Пример: 15000000',
+      proxy: 'Пример: login:password@ip:port',
+      max_count_positions: 'Пример: 3',
+      max_diff: 'Пример: 5',
+      stop_loss: 'Пример: 10',
+      take_profit: 'Пример: 20',
+    };
+
+    return {
+      label: fieldLabels[field] ?? field,
+      example: examples[field],
+    };
+  }
+
+  private buildFieldPrompt(field: string): string {
+    const { label, example } = this.getFieldMeta(field);
+    const lines = [`✏️ *Редактирование: ${label}*`, ''];
+    if (example) {
+      lines.push(example, '');
+    }
+    lines.push('Введите новое значение:');
+    return lines.join('\n').trim();
+  }
+
+  private buildWebkeyPrompt(): string {
+    return [
+      '⚠️ Webkey не установлен',
+      '',
+      'Для работы бота необходимо установить webkey.',
+      'Пожалуйста, введите ваш webkey:',
+    ].join('\n');
+  }
+
+  private async promptWebkeyUpdate(ctx: MyContext, statusMessage?: string) {
+    const tgId = ctx.from?.id.toString();
+    if (!tgId) {
+      if (ctx.callbackQuery) {
+        await ctx.answerCbQuery('❌ Не удалось определить ваш Telegram ID', { show_alert: true });
+      } else {
+        await this.renderUiMessage(ctx, '❌ Не удалось определить ваш Telegram ID');
+      }
+      return;
+    }
+
+    try {
+      await this.usersService.findByTgId(tgId);
+    } catch (error) {
+      this.logger.error(`promptWebkeyUpdate: user not found ${tgId}`, error);
+      await this.renderUiMessage(ctx, '❌ Профиль не найден. Обратитесь к администратору.');
+      return;
+    }
+
+    const prompt = this.buildWebkeyPrompt();
+    const message = statusMessage ? `${statusMessage}\n\n${prompt}` : prompt;
+    const buttons = Markup.inlineKeyboard([
+      [Markup.button.callback('🔙 Назад', 'main_menu')],
+    ]);
+
+    ctx.session.action = 'setting_webkey';
+    const nextTempData = { ...(ctx.session.tempData ?? {}) };
+    delete (nextTempData as any).statusMessage;
+    nextTempData.webkeyPrompt = prompt;
+    ctx.session.tempData = nextTempData;
+
+    await this.renderUiMessage(ctx, message, { ...buttons });
   }
 
   // Вспомогательные методы

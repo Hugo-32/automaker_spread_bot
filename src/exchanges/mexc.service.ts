@@ -545,6 +545,71 @@ export class MexcService {
       }
     }
 
+    // Добавьте этот метод в MexcService
+  async getCurrentPrice(symbol: string, proxyConfig: string): Promise<{ symbol: string; price: number }> {
+  try {
+    const agent = this.createProxyAgent(proxyConfig);
+    
+    // Используем endpoint для получения текущей цены фьючерса
+    const response = await firstValueFrom(
+      this.httpService.get(
+        `https://futures.mexc.com/api/v1/contract/detail`,
+        {
+          httpsAgent: agent,
+          params: { symbol },
+          timeout: 5000,
+        },
+      ),
+    );
+
+    if (response.data && response.data.data) {
+      const price = Number(response.data.data.fairPrice || response.data.data.indexPrice || response.data.data.lastPrice);
+      
+      if (price && !isNaN(price)) {
+        this.logger.log(`Цена для ${symbol}: ${price}`);
+        return {
+          symbol,
+          price
+        };
+      }
+    }
+    
+    throw new Error(`Не удалось получить цену для ${symbol}`);
+  } catch (error) {
+    this.logger.error(`Ошибка получения цены для ${symbol}:`, error.message);
+    
+    // Резервный вариант - используем другой endpoint
+    try {
+      const agent = this.createProxyAgent(proxyConfig);
+      const backupResponse = await firstValueFrom(
+        this.httpService.get(
+          `https://futures.mexc.com/api/v1/contract/ticker`,
+          {
+            httpsAgent: agent,
+            params: { symbol },
+            timeout: 5000,
+          },
+        ),
+      );
+
+      if (backupResponse.data && backupResponse.data.data) {
+        const price = Number(backupResponse.data.data.lastPrice);
+        if (price && !isNaN(price)) {
+          this.logger.log(`Цена для ${symbol} (резервный): ${price}`);
+          return {
+            symbol,
+            price
+          };
+        }
+      }
+    } catch (backupError) {
+      this.logger.error(`Резервный метод также не сработал для ${symbol}:`, backupError.message);
+    }
+    
+    throw new Error(`Не удалось получить цену для ${symbol} после всех попыток`);
+  }
+  }
+
     async getHistoryPositions(web_key: string, proxyConfig: string, page_num = 1, page_size = 1000) {
       try {
         const agent = this.createProxyAgent(proxyConfig);
