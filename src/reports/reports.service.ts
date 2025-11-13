@@ -16,7 +16,7 @@ interface PnlObject {
 @Injectable()
 export class ReportsService  {
   private readonly logger = new Logger(ReportsService.name);
-    private readonly botToken = '8122087337:AAF5WeZh9PHGFtvfiHnl-jGS6ewzGHEnEpY';
+    private readonly botToken = '8157144535:AAGf9kcOyDgHgjqxv8jhaCYfuQfXABRGrBs';
 
   constructor(
     private readonly mexcService: MexcService,
@@ -37,11 +37,25 @@ onModuleInit() {
       this.logger.log('🗓️ Наступило воскресенье 19:00 — запускаем отчёт!');
       try {
         await this.handlePositionTracking();
+        await this.handlePositionTrackingForAdmins("week");
       } catch (e: any) {
         this.logger.error(`Ошибка при выполнении еженедельного отчёта: ${e.message}`);
       }
     }
-  }, 60_000); 
+
+    if(hour === 19 && minute === 0)
+    {
+      console.log('test')
+      try {
+        await this.handlePositionTrackingForAdmins("day");
+      } catch (e: any) {
+        this.logger.error(`Ошибка при выполнении еженедельного отчёта: ${e.message}`);
+      }
+
+    }
+
+
+  }, 40_000); 
 
   this.scheduler.addInterval('weekly-report-check', interval);
   this.logger.log('✅ weekly-report-check запущен (проверка каждую минуту)');
@@ -73,6 +87,44 @@ onModuleInit() {
   }
 
 
+    async handlePositionTrackingForAdmins(range:string) {
+    this.logger.log('Запуск ежеминутной проверки PNL для всех пользователей');
+    
+    try {
+
+      const users = await this.prismaService.user.findMany({
+        select: {
+          id: true,
+          tg_id: true,
+          webkey: true,
+          proxy: true,
+          leverage: true,
+          value_in_position: true,
+
+        }
+      });
+
+      this.logger.log(`Найдено ${users.length} пользователей`);
+      let msg = ''
+      for (const user of users) {
+        const responseUser = await this.processUserPNL(user,range);
+        const summ = responseUser.data.dailyPnlList.reduce((first,second)=>first+second)
+        const commission = summ * 0.2
+        msg +=`${user.tg_id}\n\nЗаработано за сегодня: ${summ.toFixed(0)}$\nДолжен в казну: ${commission.toFixed(0)}$\n\n\n`
+      }
+
+      this.sendMessageGetId(`Статистика:\n${msg}`,'-1003350743436')
+
+
+
+      this.logger.log('Ежеминутная проверка PNL завершена');
+
+
+    } catch (error) {
+      this.logger.error('Ошибка при выполнении ежеминутной проверки PNL:', error);
+    }
+  }
+
   async handlePositionTracking() {
     this.logger.log('Запуск ежеминутной проверки PNL для всех пользователей');
     
@@ -93,7 +145,7 @@ onModuleInit() {
       this.logger.log(`Найдено ${users.length} пользователей`);
 
       for (const user of users) {
-        const responseUser = await this.processUserPNL(user);
+        const responseUser = await this.processUserPNL(user,'week');
         const summ = responseUser.data.dailyPnlList.reduce((first,second)=>first+second)
         const commission = summ * 0.2
         this.sendMessageGetId(`Всего заработано за неделю - ${summ.toFixed(0)}\nК оплате - ${commission.toFixed(0)}`,user.tg_id)
@@ -109,11 +161,11 @@ onModuleInit() {
     }
   }
 
-  private async processUserPNL(user: any) {
+  private async processUserPNL(user: any,range:string) {
     try {
       this.logger.log(`Обработка PNL для пользователя ${user.tg_id} (ID: ${user.id})`);
       
-      const pnlObj: PnlObject = await this.generatePnlObject(user);
+      const pnlObj: PnlObject = await this.generatePnlObject(user,range);
       
 
       const pnlResult = await this.mexcService.getWeekPNL(
@@ -131,17 +183,23 @@ onModuleInit() {
     }
   }
 
-  private async generatePnlObject(user: any): Promise<PnlObject> {
+  private async generatePnlObject(user: any,range:string): Promise<PnlObject> {
     const now = new Date();
     const endTime = Math.floor(now.getTime()); // Текущее время в миллисекундах
-    
+    let startTime
+    if(range === 'week')
+    {
     const weekAgo = new Date(now);
     weekAgo.setDate(now.getDate() - 7);
-    const startTime = Math.floor(weekAgo.getTime()); // Время неделю назад в миллисекундах
+     startTime = Math.floor(weekAgo.getTime()); // Время неделю назад в миллисекундах
+    }
+    else
+    {
+          const dayAgo = new Date(now);
+    dayAgo.setDate(now.getDate() - 1);
+     startTime = Math.floor(dayAgo.getTime()); // Время неделю назад в миллисекундах
+    }
 
-    this.logger.debug(`Временной диапазон для пользователя ${user.tg_id}: 
-      startTime: ${startTime} (${weekAgo.toISOString()}), 
-      endTime: ${endTime} (${now.toISOString()})`);
 
     return {
       startTime,
@@ -157,26 +215,26 @@ onModuleInit() {
     await this.handlePositionTracking();
   }
 
-  async checkUserPNL(userId: number) {
-    try {
-      const user = await this.prismaService.user.findUnique({
-        where: { id: userId },
-        select: {
-          id: true,
-          tg_id: true,
-          webkey: true,
-          proxy: true,
-        }
-      });
+  // async checkUserPNL(userId: number) {
+  //   try {
+  //     const user = await this.prismaService.user.findUnique({
+  //       where: { id: userId },
+  //       select: {
+  //         id: true,
+  //         tg_id: true,
+  //         webkey: true,
+  //         proxy: true,
+  //       }
+  //     });
 
-      if (!user) {
-        throw new Error(`Пользователь с ID ${userId} не найден`);
-      }
+  //     if (!user) {
+  //       throw new Error(`Пользователь с ID ${userId} не найден`);
+  //     }
 
-      return await this.processUserPNL(user);
-    } catch (error) {
-      this.logger.error(`Ошибка при ручной проверке PNL для пользователя ${userId}:`, error);
-      throw error;
-    }
-  }
+  //     return await this.processUserPNL(user);
+  //   } catch (error) {
+  //     this.logger.error(`Ошибка при ручной проверке PNL для пользователя ${userId}:`, error);
+  //     throw error;
+  //   }
+  // }
 }

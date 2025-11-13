@@ -468,119 +468,120 @@ async handleManageLists(ctx: MyContext) {
     await this.showList(ctx, 'whitelist', 0);
   }
 
-  private async showList(ctx: MyContext, listType: 'blacklist' | 'whitelist', page: number = 0) {
-    const tgId = ctx.from?.id.toString();
-    if (!tgId) {
-      await ctx.reply('❌ Не удалось определить ваш Telegram ID');
-      return;
-    }
-
-    try {
-      const user = await this.usersService.findByTgId(tgId);
-      const pageSize = 10;
-      
-      // Используем явные вызовы вместо динамического доступа
-      let items: any[];
-      let totalCount: number;
-
-      if (listType === 'blacklist') {
-        items = await this.prisma.blacklist.findMany({
-          where: { userId: user.id },
-          skip: page * pageSize,
-          take: pageSize,
-          orderBy: { symbol: 'asc' }
-        });
-        totalCount = await this.prisma.blacklist.count({
-          where: { userId: user.id }
-        });
-      } else {
-        items = await this.prisma.whitelist.findMany({
-          where: { userId: user.id },
-          skip: page * pageSize,
-          take: pageSize,
-          orderBy: { symbol: 'asc' }
-        });
-        totalCount = await this.prisma.whitelist.count({
-          where: { userId: user.id }
-        });
-      }
-
-      const totalPages = Math.ceil(totalCount / pageSize);
-
-      const listTitle = listType === 'blacklist' ? '🚫 Черный список' : '✅ Белый список';
-      const listIcon = listType === 'blacklist' ? '🚫' : '✅';
-
-      let message = `${listTitle} (${totalCount} символов)\n\n`;
-
-      if (items.length === 0) {
-        message += 'Список пуст\n';
-      } else {
-        items.forEach((item, index) => {
-          const num = page * pageSize + index + 1;
-          message += `${num}. ${listIcon} *${item.symbol}*`;
-          if (item.contract) {
-            message += `\n   📝 Контракт: \`${item.contract}\``;
-          }
-          if (item.network) {
-            message += `\n   🌐 Сеть: ${item.network}`;
-          }
-          message += `\n\n`;
-        });
-      }
-
-      // Создаем кнопки пагинации
-      const buttons = [];
-      
-      // Кнопки удаления для каждого элемента
-      items.forEach(item => {
-        buttons.push([
-          Markup.button.callback(
-            `🗑️ Удалить ${item.symbol}`,
-            `remove_from_${listType}_${item.id}`
-          )
-        ]);
-      });
-
-      // Кнопки пагинации
-      const paginationButtons = [];
-      if (page > 0) {
-        paginationButtons.push(
-          Markup.button.callback('⬅️ Назад', `list_${listType}_page_${page - 1}`)
-        );
-      }
-      if (page < totalPages - 1) {
-        paginationButtons.push(
-          Markup.button.callback('Вперед ➡️', `list_${listType}_page_${page + 1}`)
-        );
-      }
-      
-      if (paginationButtons.length > 0) {
-        buttons.push(paginationButtons);
-      }
-
-      const backButtonText = listType === 'blacklist' 
-        ? '🔙 Назад к черному списку' 
-        : '🔙 Назад к белому списку';
-      const backButtonAction = listType === 'blacklist' 
-        ? 'blacklist_menu' 
-        : 'whitelist_menu';
-      
-      buttons.push([
-        Markup.button.callback('➕ Добавить символ', `add_to_${listType}`),
-        Markup.button.callback(backButtonText, backButtonAction)
-      ]);
-
-      const keyboard = Markup.inlineKeyboard(buttons);
-
-      await this.renderUiMessage(ctx, message, { ...keyboard });
-      if (ctx.callbackQuery) {
-        await ctx.answerCbQuery();
-      }
-    } catch (error) {
-      this.logger.error(`Error showing ${listType}:`, error);
-      await ctx.reply('❌ Ошибка при загрузке списка');
-    }
+private async showList(ctx: MyContext, listType: 'blacklist' | 'whitelist', page: number = 0) {
+  const tgId = ctx.from?.id.toString();
+  if (!tgId) {
+    await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+    return;
   }
+
+  try {
+    const user = await this.usersService.findByTgId(tgId);
+    const pageSize = 10;
+    
+    let items: any[];
+    let totalCount: number;
+
+    if (listType === 'blacklist') {
+      items = await this.prisma.blacklist.findMany({
+        where: { userId: user.id },
+        skip: page * pageSize,
+        take: pageSize,
+        orderBy: { symbol: 'asc' }
+      });
+      totalCount = await this.prisma.blacklist.count({
+        where: { userId: user.id }
+      });
+    } else {
+      items = await this.prisma.whitelist.findMany({
+        where: { userId: user.id },
+        skip: page * pageSize,
+        take: pageSize,
+        orderBy: { symbol: 'asc' }
+      });
+      totalCount = await this.prisma.whitelist.count({
+        where: { userId: user.id }
+      });
+    }
+
+    const totalPages = Math.ceil(totalCount / pageSize);
+
+    const listTitle = listType === 'blacklist' ? '🚫 Черный список' : '✅ Белый список';
+    const listIcon = listType === 'blacklist' ? '🚫' : '✅';
+
+    let message = `${listTitle} (${totalCount} символов)\n\n`;
+
+    if (items.length === 0) {
+      message += 'Список пуст\n';
+    } else {
+      items.forEach((item, index) => {
+        const num = page * pageSize + index + 1;
+        message += `${num}. ${listIcon} *${item.symbol}*`;
+        
+        // Для белого списка показываем дополнительные поля
+        if (listType === 'whitelist') {
+          const whitelistItem = item as any;
+          message += `\n   📊 Мин. спред: ${whitelistItem.min_spread}%`;
+          message += `\n   💰 Размер: $${whitelistItem.size_in_pos}`;
+        }
+        
+        message += `\n\n`;
+      });
+    }
+
+    // Создаем кнопки пагинации
+    const buttons = [];
+    
+    // Кнопки удаления для каждого элемента
+    items.forEach(item => {
+      buttons.push([
+        Markup.button.callback(
+          `🗑️ Удалить ${item.symbol}`,
+          `remove_from_${listType}_${item.id}`
+        )
+      ]);
+    });
+
+    // Кнопки пагинации
+    const paginationButtons = [];
+    if (page > 0) {
+      paginationButtons.push(
+        Markup.button.callback('⬅️ Назад', `list_${listType}_page_${page - 1}`)
+      );
+    }
+    if (page < totalPages - 1) {
+      paginationButtons.push(
+        Markup.button.callback('Вперед ➡️', `list_${listType}_page_${page + 1}`)
+      );
+    }
+    
+    if (paginationButtons.length > 0) {
+      buttons.push(paginationButtons);
+    }
+
+    const backButtonText = listType === 'blacklist' 
+      ? '🔙 Назад к черному списку' 
+      : '🔙 Назад к белому списку';
+    const backButtonAction = listType === 'blacklist' 
+      ? 'blacklist_menu' 
+      : 'whitelist_menu';
+    
+    buttons.push([
+      Markup.button.callback('➕ Добавить символ', `add_to_${listType}`),
+      Markup.button.callback(backButtonText, backButtonAction)
+    ]);
+
+    const keyboard = Markup.inlineKeyboard(buttons);
+
+    await this.renderUiMessage(ctx, message, { ...keyboard });
+    if (ctx.callbackQuery) {
+      await ctx.answerCbQuery();
+    }
+  } catch (error) {
+    this.logger.error(`Error showing ${listType}:`, error);
+    await ctx.reply('❌ Ошибка при загрузке списка');
+  }
+}
 
   async handleListPage(ctx: MyContext) {
     if (!ctx.callbackQuery || !('data' in ctx.callbackQuery)) {
@@ -614,41 +615,56 @@ async handleManageLists(ctx: MyContext) {
     await this.showAddSymbolPrompt(ctx);
   }
 
-  private async showAddSymbolPrompt(ctx: MyContext) {
-    const listType = ctx.session.listType;
-    const listName = listType === 'blacklist' ? 'черный список' : 'белый список';
-    const listIcon = listType === 'blacklist' ? '🚫' : '✅';
+private async showAddSymbolPrompt(ctx: MyContext) {
+  const listType = ctx.session.listType;
+  const listName = listType === 'blacklist' ? 'черный список' : 'белый список';
+  const listIcon = listType === 'blacklist' ? '🚫' : '✅';
 
-    const statusMessage = ctx.session.tempData?.statusMessage;
-    const baseMessage = `
+  const statusMessage = ctx.session.tempData?.statusMessage;
+  
+  let baseMessage: string;
+  
+  if (listType === 'whitelist') {
+    baseMessage = `
 ${listIcon} *Добавление символа в ${listName}*
 
 Введите данные в формате:
-\`СИМВОЛ [КОНТРАКТ] [СЕТЬ]\`
+\`СИМВОЛ [Минимальный_спред](опционально) [Размер_позиции](опционально)\`
 
 *Примеры:*
-• \`BTC\` - только символ
-• \`ETH 0x742d35Cc... eth\` - символ + контракт + сеть
-• \`SOL So1111... solana\` - символ + контракт + сеть
+• \`BTC 4 50\` - Токен BTC откроется при спреде более 4% на сумму равную 50$
+• \`BTC\` - Токен BTC откроется с базовыми настройками
 
 *Поля:*
 • *СИМВОЛ* - обязательный (BTC, ETH, SOL...)
-• *КОНТРАКТ* - опционально (адрес контракта)
-• *СЕТЬ* - опционально (eth, bsc, base, solana...)
+• *Минимальный_спред* - необязательный (4,5,6)
+• *Размер_позиции* - необязательный (5,50,10000)
     `.trim();
-    const message = statusMessage ? `${statusMessage}\n\n${baseMessage}` : baseMessage;
-    ctx.session.tempData = undefined;
+  } else {
+    baseMessage = `
+${listIcon} *Добавление символа в ${listName}*
 
-    const cancelAction = listType === 'blacklist' ? 'blacklist_menu' : 'whitelist_menu';
-    const buttons = Markup.inlineKeyboard([
-      [Markup.button.callback('❌ Отмена', cancelAction)]
-    ]);
+Введите символ:
+\`СИМВОЛ\`
 
-    await this.renderUiMessage(ctx, message, { ...buttons });
-    if (ctx.callbackQuery) {
-      await ctx.answerCbQuery();
-    }
+*Пример:*
+• \`BTC\` - Токен BTC будет добавлен в черный список
+    `.trim();
   }
+  
+  const message = statusMessage ? `${statusMessage}\n\n${baseMessage}` : baseMessage;
+  ctx.session.tempData = undefined;
+
+  const cancelAction = listType === 'blacklist' ? 'blacklist_menu' : 'whitelist_menu';
+  const buttons = Markup.inlineKeyboard([
+    [Markup.button.callback('❌ Отмена', cancelAction)]
+  ]);
+
+  await this.renderUiMessage(ctx, message, { ...buttons });
+  if (ctx.callbackQuery) {
+    await ctx.answerCbQuery();
+  }
+}
 
   async handleRemoveFromList(ctx: MyContext) {
     if (!ctx.callbackQuery || !('data' in ctx.callbackQuery)) {
@@ -826,7 +842,7 @@ ${listIcon} *Добавление символа в ${listName}*
     }
   }
 
-  async handleEditField(ctx: MyContext) {
+async handleEditField(ctx: MyContext) {
   if (!ctx.callbackQuery || !('data' in ctx.callbackQuery)) {
     await ctx.reply('❌ Ошибка обработки запроса');
     return;
@@ -844,6 +860,9 @@ ${listIcon} *Добавление символа в ${listName}*
   if (field === 'fill_margin' || field === 'type_open_position' || field === 'spreads' || field === 'volumes') {
     return; // Эти поля обрабатываются отдельными обработчиками
   }
+  
+  // Очищаем старые сообщения
+  await this.cleanupOldMessages(ctx);
   
   ctx.session.action = `editing_${field}`;
   
@@ -871,7 +890,6 @@ ${listIcon} *Добавление символа в ${listName}*
     await ctx.answerCbQuery();
   }
 }
-
   async handleStatus(ctx: MyContext) {
     const tgId = ctx.from?.id.toString();
     
@@ -908,9 +926,9 @@ ${listIcon} *Добавление символа в ${listName}*
   
       // Если webkey есть, проверяем его работоспособность
       if (ctx.callbackQuery) {
-        await ctx.answerCbQuery('🔄 Проверяю webkey...');
+        await ctx.answerCbQuery('🔄 Проверяю web_key...');
       } else {
-        await this.renderUiMessage(ctx, '🔄 Проверяю работоспособность webkey...');
+        await this.renderUiMessage(ctx, '🔄 Проверяю работоспособность web_key...');
       }
       
       try {
@@ -920,19 +938,19 @@ ${listIcon} *Добавление символа в ${listName}*
           // Webkey работает, включаем бота
           await this.usersService.update(user.id, { active: true });
           ctx.session.tempData = {
-            statusMessage: '✅ Webkey успешно установлен и проверен!\nБот готов к работе.',
+            statusMessage: '✅ web_key успешно установлен и проверен!\nБот запущен.',
           };
           if (ctx.callbackQuery) {
             await ctx.answerCbQuery('✅ Бот включен');
           }
           await this.showMainMenu(ctx);
         } else {
-          throw new Error('Неверный webkey');
+          throw new Error('Неверный web_key');
         }
       } catch (error) {
-        this.logger.error(`Ошибка при проверке webkey:`, error);
+        this.logger.error(`Ошибка при проверке web_key:`, error);
         await this.usersService.update(user.id, { active: false }).catch(() => undefined);
-        await this.promptWebkeyUpdate(ctx, '❌ Webkey не прошел проверку. Пожалуйста, введите новый webkey.');
+        await this.promptWebkeyUpdate(ctx, '❌ web_key не прошел проверку. Пожалуйста, введите новый web_key.');
         if (ctx.callbackQuery) {
           await ctx.answerCbQuery();
         }
@@ -955,107 +973,114 @@ ${listIcon} *Добавление символа в ${listName}*
     }
   }
 
-  async handleTextInput(ctx: MyContext) {
-    if (!('text' in ctx.message)) {
+async handleTextInput(ctx: MyContext) {
+  if (!('text' in ctx.message)) {
+    return;
+  }
+
+  const messageText = ctx.message.text;
+  const chatId = ctx.chat?.id;
+  const userMessageId = ctx.message.message_id;
+
+  // Пытаемся удалить сообщение пользователя
+  if (chatId && userMessageId) {
+    try {
+      await ctx.deleteMessage(userMessageId);
+    } catch (error) {
+      this.logger.warn('handleTextInput: failed to delete user message, trying to delete via API', error);
+      
+      // Пробуем удалить через прямой вызов API
+      try {
+        await ctx.telegram.deleteMessage(chatId, userMessageId);
+      } catch (apiError) {
+        this.logger.warn('handleTextInput: failed to delete user message via API', apiError);
+        // Если не удалось удалить, просто логируем и продолжаем
+      }
+    }
+  }
+
+  // Обработка установки webkey
+  if (ctx.session.action === 'setting_webkey') {
+    if (messageText === '❌ Отмена') {
+      ctx.session.action = undefined;
+      ctx.session.tempData = { statusMessage: '❌ Ввод webkey отменен' };
+      await this.showMainMenu(ctx);
       return;
     }
 
-    const messageText = ctx.message.text;
+    const tgId = ctx.from?.id.toString();
+    if (!tgId) {
+      await this.renderUiMessage(ctx, '❌ Не удалось определить ваш Telegram ID');
+      return;
+    }
 
-    // Обработка установки webkey
-    if (ctx.session.action === 'setting_webkey') {
-      const userMessageId = ctx.message?.message_id;
-      if (userMessageId) {
-        try {
-          await ctx.deleteMessage(userMessageId);
-        } catch (error) {
-          this.logger.warn('handleTextInput(setting_webkey): failed to delete user message', error);
-        }
-      }
+    try {
+      const user = await this.usersService.findByTgId(tgId);
+      const webkey = messageText.trim();
 
-      if (messageText === '❌ Отмена') {
-        ctx.session.action = undefined;
-        ctx.session.tempData = { statusMessage: '❌ Ввод webkey отменен' };
-        await this.showMainMenu(ctx);
+      if (!webkey || webkey.length < 10) {
+        await this.promptWebkeyUpdate(ctx, '❌ Webkey слишком короткий. Пожалуйста, введите корректный webkey.');
         return;
       }
 
-      const tgId = ctx.from?.id.toString();
-      if (!tgId) {
-        await this.renderUiMessage(ctx, '❌ Не удалось определить ваш Telegram ID');
-        return;
-      }
+      await this.renderUiMessage(ctx, '🔄 Проверяю webkey...');
 
       try {
-        const user = await this.usersService.findByTgId(tgId);
-        const webkey = messageText.trim();
+        const userInfo = await this.mexcService.getInfoUser(webkey, user.proxy);
+        if (userInfo && userInfo.code === 0) {
+          await this.usersService.update(user.id, { webkey, active: true });
+          this.positionWsConsumer.invalidateWebkeyCache(user.id);
 
-        if (!webkey || webkey.length < 10) {
-          await this.promptWebkeyUpdate(ctx, '❌ Webkey слишком короткий. Пожалуйста, введите корректный webkey.');
-          return;
+          ctx.session.action = undefined;
+          ctx.session.tempData = {
+            statusMessage: '✅ Webkey успешно установлен и проверен! Бот готов к работе.',
+          };
+          await this.showMainMenu(ctx);
+        } else {
+          throw new Error('Неверный webkey');
         }
-
-        await this.renderUiMessage(ctx, '🔄 Проверяю webkey...');
-
-        try {
-          const userInfo = await this.mexcService.getInfoUser(webkey, user.proxy);
-          if (userInfo && userInfo.code === 0) {
-            await this.usersService.update(user.id, { webkey, active: true });
-            this.positionWsConsumer.invalidateWebkeyCache(user.id);
-
-            ctx.session.action = undefined;
-            ctx.session.tempData = {
-              statusMessage: '✅ Webkey успешно установлен и проверен! Бот готов к работе.',
-            };
-            await this.showMainMenu(ctx);
-          } else {
-            throw new Error('Неверный webkey');
-          }
-        } catch (error) {
-          this.logger.error(`Ошибка при проверке webkey:`, error);
-          await this.promptWebkeyUpdate(ctx, '❌ Webkey не прошел проверку. Попробуйте снова.');
-        }
-
-        return;
       } catch (error) {
-        this.logger.error(`Error setting webkey:`, error);
-        await this.promptWebkeyUpdate(ctx, '❌ Ошибка при обработке запроса. Пожалуйста, введите webkey снова.');
-        return;
+        this.logger.error(`Ошибка при проверке webkey:`, error);
+        await this.promptWebkeyUpdate(ctx, '❌ Webkey не прошел проверку. Попробуйте снова.');
       }
-    }
 
-    // Обработка добавления в списки
-    if (ctx.session.action?.startsWith('adding_')) {
-      await this.handleAddSymbolInput(ctx, messageText);
+      return;
+    } catch (error) {
+      this.logger.error(`Error setting webkey:`, error);
+      await this.promptWebkeyUpdate(ctx, '❌ Ошибка при обработке запроса. Пожалуйста, введите webkey снова.');
       return;
     }
+  }
 
-    if (!ctx.session.action) {
-      // Обработка обычных сообщений
-      if (messageText === '👤 Мой профиль') {
-        await this.handleViewProfile(ctx);
-      } else if (messageText === '⚙️ Настройки') {
-        await this.handleEditProfile(ctx);
-      } else if (messageText === '📋 Управление списками') {
-        await this.handleManageLists(ctx);
-      } else if (messageText === '🏠 Главное меню') {
-        await this.showMainMenu(ctx);
-        await this.ensureMainReplyKeyboard(ctx);
-      }
-      return;
+  // Обработка добавления в списки
+  if (ctx.session.action?.startsWith('adding_')) {
+    await this.handleAddSymbolInput(ctx, messageText);
+    return;
+  }
+
+  // Обработка обычных сообщений (когда нет активного действия)
+  if (!ctx.session.action) {
+    if (messageText === '👤 Мой профиль') {
+      await this.handleViewProfile(ctx);
+    } else if (messageText === '⚙️ Настройки') {
+      await this.handleEditProfile(ctx);
+    } else if (messageText === '📋 Управление списками') {
+      await this.handleManageLists(ctx);
+    } else if (messageText === '🏠 Главное меню') {
+      await this.showMainMenu(ctx);
+      await this.ensureMainReplyKeyboard(ctx);
+    } else if (messageText === '💼 Баланс + позиции') {
+      await this.handleBalancePositions(ctx);
+    } else {
+      // Если получено неизвестное сообщение, показываем главное меню
+      await this.showMainMenu(ctx);
     }
+    return;
+  }
 
-    // Обработка ввода данных для редактирования
+  // Обработка ввода данных для редактирования настроек
+  if (ctx.session.action?.startsWith('editing_')) {
     const field = ctx.session.action.replace('editing_', '');
-
-    const userMessageId = ctx.message?.message_id;
-    if (userMessageId) {
-      try {
-        await ctx.deleteMessage(userMessageId);
-      } catch (e) {
-        this.logger.warn('handleTextInput: failed to delete user message', e);
-      }
-    }
     
     try {
       const tgId = ctx.from?.id.toString();
@@ -1142,102 +1167,124 @@ ${listIcon} *Добавление символа в ${listName}*
     }
     return;
   }
+}
+private async handleAddSymbolInput(ctx: MyContext, messageText: string) {
+  // Сообщение пользователя уже удалено в handleTextInput
 
-  private async handleAddSymbolInput(ctx: MyContext, messageText: string) {
-    const userMessageId = ctx.message?.message_id;
-    if (userMessageId) {
-      try {
-        await ctx.deleteMessage(userMessageId);
-      } catch (error) {
-        this.logger.warn('handleAddSymbolInput: failed to delete user message', error);
-      }
+  try {
+    const tgId = ctx.from?.id.toString();
+    if (!tgId) {
+      await this.renderUiMessage(ctx, '❌ Не удалось определить ваш Telegram ID');
+      return;
     }
 
-    try {
-      const tgId = ctx.from?.id.toString();
-      if (!tgId) {
-        await this.renderUiMessage(ctx, '❌ Не удалось определить ваш Telegram ID');
-        return;
+    const user = await this.usersService.findByTgId(tgId);
+    const listType = ctx.session.listType;
+    
+    // Парсим ввод пользователя
+    const parts = messageText.trim().split(/\s+/);
+    if (parts.length < 1) {
+      throw new Error('Необходимо указать хотя бы символ');
+    }
+
+    const symbol = parts[0].toUpperCase();
+
+    // Проверяем, существует ли уже такая запись
+    let existing: any;
+    if (listType === 'blacklist') {
+      existing = await this.prisma.blacklist.findFirst({
+        where: {
+          userId: user.id,
+          symbol: symbol,
+        }
+      });
+    } else {
+      existing = await this.prisma.whitelist.findFirst({
+        where: {
+          userId: user.id,
+          symbol: symbol,
+        }
+      });
+    }
+
+    if (existing) {
+      throw new Error('Этот символ уже есть в списке');
+    }
+
+    // Добавляем в список
+    if (listType === 'blacklist') {
+      await this.prisma.blacklist.create({
+        data: {
+          userId: user.id,
+          symbol: symbol,
+        }
+      });
+    } else {
+      // Для белого списка парсим дополнительные параметры
+      let minSpread = 4; // значение по умолчанию
+      let sizeInPos = 5; // значение по умолчанию
+
+      if (parts.length >= 2) {
+        const parsedMinSpread = this.parseNumber(parts[1], 1, 100);
+        if (parsedMinSpread) minSpread = parsedMinSpread;
       }
 
-      const user = await this.usersService.findByTgId(tgId);
-      const listType = ctx.session.listType;
-      
-      // Парсим ввод пользователя
+      if (parts.length >= 3) {
+        const parsedSizeInPos = this.parseNumber(parts[2], 1, 100000);
+        if (parsedSizeInPos) sizeInPos = parsedSizeInPos;
+      }
+
+      await this.prisma.whitelist.create({
+        data: {
+          userId: user.id,
+          symbol: symbol,
+          min_spread: minSpread,
+          size_in_pos: sizeInPos,
+        }
+      });
+    }
+
+    ctx.session.action = undefined;
+    ctx.session.listType = undefined;
+
+    const listName = listType === 'blacklist' ? 'черный список' : 'белый список';
+    let successMessage = `✅ Символ ${symbol} успешно добавлен в ${listName}!`;
+    
+    // Для белого списка добавляем информацию о настройках
+    if (listType === 'whitelist') {
       const parts = messageText.trim().split(/\s+/);
-      if (parts.length < 1) {
-        throw new Error('Необходимо указать хотя бы символ');
-      }
-
-      const symbol = parts[0].toUpperCase();
-      const contract = parts[1] || null;
-      const network = parts[2] || null;
-
-      // Проверяем, существует ли уже такая запись
-      let existing: any;
-      if (listType === 'blacklist') {
-        existing = await this.prisma.blacklist.findFirst({
-          where: {
-            userId: user.id,
-            symbol: symbol,
-            contract: contract || null,
-          }
-        });
-      } else {
-        existing = await this.prisma.whitelist.findFirst({
-          where: {
-            userId: user.id,
-            symbol: symbol,
-            contract: contract || null,
-          }
-        });
-      }
-
-      if (existing) {
-        throw new Error('Этот символ уже есть в списке');
-      }
-
-      // Добавляем в список
-      if (listType === 'blacklist') {
-        await this.prisma.blacklist.create({
-          data: {
-            userId: user.id,
-            symbol: symbol,
-            contract: contract,
-            network: network,
-          }
-        });
-      } else {
-        await this.prisma.whitelist.create({
-          data: {
-            userId: user.id,
-            symbol: symbol,
-            contract: contract,
-            network: network,
-          }
-        });
-      }
-
-      ctx.session.action = undefined;
-      ctx.session.listType = undefined;
-
-      const listName = listType === 'blacklist' ? 'черный список' : 'белый список';
-      ctx.session.tempData = { statusMessage: `✅ Символ ${symbol} успешно добавлен в ${listName}!` };
-
-      // Возвращаемся к управлению списками
-      await this.handleManageLists(ctx);
+      let settingsInfo = '';
       
-    } catch (error) {
-      this.logger.error(`Error adding symbol to list:`, error);
-      ctx.session.tempData = {
-        ...(ctx.session.tempData ?? {}),
-        statusMessage: `❌ Ошибка при добавлении: ${
-          error instanceof Error ? error.message : 'попробуйте снова'
-        }`,
-      };
-      await this.showAddSymbolPrompt(ctx);
+      if (parts.length >= 2) {
+        settingsInfo += `\n• Мин. спред: ${parts[1]}%`;
+      }
+      if (parts.length >= 3) {
+        settingsInfo += `\n• Размер позиции: $${parts[2]}`;
+      }
+      
+      if (settingsInfo) {
+        successMessage += `\n\nНастройки:${settingsInfo}`;
+      } else {
+        successMessage += `\n\nИспользуются базовые настройки:\n• Мин. спред: 4%\n• Размер позиции: $5`;
+      }
     }
+
+    ctx.session.tempData = { statusMessage: successMessage };
+
+    // Возвращаемся к управлению списками
+    await this.handleManageLists(ctx);
+    
+  } catch (error) {
+    this.logger.error(`Error adding symbol to list:`, error);
+    ctx.session.tempData = {
+      ...(ctx.session.tempData ?? {}),
+      statusMessage: `❌ Ошибка при добавлении: ${
+        error instanceof Error ? error.message : 'попробуйте снова'
+      }`,
+    };
+    await this.showAddSymbolPrompt(ctx);
   }
+}
 
   async handleCancel(ctx: MyContext) {
     ctx.session.action = undefined;
@@ -1260,6 +1307,7 @@ private async renderUiMessage(ctx: MyContext, text: string, extra: Record<string
 
   const options = {
     parse_mode: 'Markdown' as const,
+    disable_web_page_preview: true,
     ...extra,
   };
 
@@ -1282,13 +1330,52 @@ private async renderUiMessage(ctx: MyContext, text: string, extra: Record<string
         'renderUiMessage: failed to edit message, sending new one',
         error instanceof Error ? error.message : error,
       );
-      // Если редактирование не удалось, продолжаем отправлять новое сообщение
+      // Если редактирование не удалось, удаляем старое сообщение и отправляем новое
+      try {
+        await ctx.deleteMessage(messageId);
+      } catch (deleteError) {
+        this.logger.warn('renderUiMessage: failed to delete old message', deleteError);
+      }
+    }
+  }
+
+  // Если есть сохраненное ID сообщения UI, пытаемся его отредактировать
+  if (ctx.session.uiMessageId) {
+    try {
+      await ctx.telegram.editMessageText(
+        chatId,
+        ctx.session.uiMessageId,
+        undefined,
+        text,
+        options,
+      );
+      return;
+    } catch (error) {
+      this.logger.warn(
+        'renderUiMessage: failed to edit saved UI message, sending new one',
+        error instanceof Error ? error.message : error,
+      );
+      // Если не удалось отредактировать, сбрасываем ID и отправляем новое
+      ctx.session.uiMessageId = undefined;
     }
   }
 
   // Отправляем новое сообщение
-  const sent = await ctx.reply(text, options);
-  ctx.session.uiMessageId = sent.message_id;
+  try {
+    const sent = await ctx.reply(text, options);
+    ctx.session.uiMessageId = sent.message_id;
+  } catch (error) {
+    this.logger.error('renderUiMessage: failed to send new message', error);
+  }
+}
+
+private async cleanupOldMessages(ctx: MyContext) {
+  const chatId = ctx.chat?.id;
+  if (!chatId) return;
+
+  // Очищаем сессию от старых данных
+  ctx.session.uiMessageId = undefined;
+  ctx.session.tempData = undefined;
 }
 
 private async ensureMainReplyKeyboard(ctx: MyContext) {
@@ -1318,7 +1405,7 @@ async handleBalancePositions(ctx: MyContext) {
   try {
     const user = await this.usersService.findByTgId(tgId);
     if (!user.webkey || !user.proxy) {
-      const errorMessage = '❌ Webkey или прокси не настроены. Перейдите в настройки и укажите их.';
+      const errorMessage = '❌ web_key или прокси не настроены. Перейдите в настройки и укажите их.';
       const errorKb = Markup.inlineKeyboard([
         [Markup.button.callback('⚙️ Настройки', 'edit_profile')],
         [Markup.button.callback('🏠 Главное меню', 'main_menu')],
@@ -1633,10 +1720,10 @@ private removeMarkdown(text: string): string {
 
   private buildWebkeyPrompt(): string {
     return [
-      '⚠️ Webkey не установлен',
+      '⚠️ web_key не установлен',
       '',
-      'Для работы бота необходимо установить webkey.',
-      'Пожалуйста, введите ваш webkey:',
+      'Для работы бота необходимо установить web_key.',
+      'Пожалуйста, введите ваш web_key:',
     ].join('\n');
   }
 
@@ -1675,13 +1762,15 @@ private removeMarkdown(text: string): string {
   }
 
   // Вспомогательные методы
-  private parseNumber(value: string, min?: number, max?: number): number {
-    const num = parseInt(value.replace(/[^\d]/g, ''));
-    if (isNaN(num)) throw new Error('Неверный формат числа');
-    if (min !== undefined && num < min) throw new Error(`Число должно быть не меньше ${min}`);
-    if (max !== undefined && num > max) throw new Error(`Число должно быть не больше ${max}`);
-    return num;
-  }
+private parseNumber(value: string, min?: number, max?: number): number {
+  const cleanValue = value.replace(/[^\d]/g, '');
+  const num = parseInt(cleanValue);
+  
+  if (isNaN(num)) throw new Error('Неверный формат числа');
+  if (min !== undefined && num < min) throw new Error(`Число должно быть не меньше ${min}`);
+  if (max !== undefined && num > max) throw new Error(`Число должно быть не больше ${max}`);
+  return num;
+}
 
   private parseFloat(value: string): number {
     const num = parseFloat(value.replace(',', '.'));

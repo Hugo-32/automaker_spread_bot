@@ -227,7 +227,7 @@ private async processUserSpread(user: any, payload: SpreadEventPayload) {
   }
 
   // Проверка белых/черных списков - самый первый фильтр
-  const symbolCheck = await this.checkSymbolLists(user.id, payload.symbol, payload.contract, payload.network);
+  const symbolCheck = await this.checkSymbolLists(user.id, payload.symbol, payload.spread);
   if (!symbolCheck.allowed) {
       this.logger.log(`⛔️ Символ ${payload.symbol} не разрешен для ${user.tg_id}: ${symbolCheck.reason}`);
       return;
@@ -385,7 +385,7 @@ private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<
 /**
  * Проверяет символ по белым и черным спискам пользователя
  */
-private async checkSymbolLists(userId: number, symbol: string, contract?: string, network?: string): Promise<{ allowed: boolean; reason?: string }> {
+private async checkSymbolLists(userId: number, symbol: string, spread:number = 0): Promise<{ allowed: boolean; reason?: string }> {
     try {
         // Сначала проверяем черный список - имеет высший приоритет
         const blacklisted = await this.prisma.blacklist.findFirst({
@@ -395,7 +395,6 @@ private async checkSymbolLists(userId: number, symbol: string, contract?: string
                     // Проверка по символу
                     { symbol: symbol.toUpperCase() },
                     // Если есть контракт, проверяем и по нему
-                    ...(contract ? [{ contract: contract.toLowerCase() }] : [])
                 ]
             }
         });
@@ -418,18 +417,21 @@ private async checkSymbolLists(userId: number, symbol: string, contract?: string
                 where: {
                     userId: userId,
                     OR: [
-                        // Проверка по символу
                         { symbol: symbol.toUpperCase() },
-                        // Если есть контракт, проверяем и по нему
-                        ...(contract ? [{ contract: contract.toLowerCase() }] : [])
                     ]
                 }
             });
 
             if (!whitelisted) {
-                return { 
+                return {
                     allowed: false, 
                     reason: `символ ${symbol} отсутствует в белом списке` 
+                };
+            }
+            if (whitelisted.min_spread < spread && whitelisted.min_spread > 0) {
+                return {
+                    allowed: false, 
+                    reason: `символ ${symbol} меньше фильтров в белом списке` 
                 };
             }
         }
@@ -528,6 +530,18 @@ private async openPositionForUser(user: any, payload: SpreadEventPayload) {
   let orderType = 5;
   let entryPrice = null;
 
+
+  const whitelisted = await this.prisma.whitelist.findFirst({
+    where: {
+      userId: user.userId,
+    OR: [
+      { symbol: payload.symbol.toUpperCase() },
+        ]
+      }
+    });
+
+    console.log('whitelisted',whitelisted)
+
   if (user.max_diff && user.max_diff > 0) {
     
     const mexcPrice = payload.futurePrice;
@@ -565,7 +579,7 @@ private async openPositionForUser(user: any, payload: SpreadEventPayload) {
       return;
     }
   }
-
+  payload.whitelisted_size = whitelisted.size_in_pos
   // Расчет объема с обработкой ошибок
   let volume;
   try {
@@ -597,7 +611,7 @@ private async openPositionForUser(user: any, payload: SpreadEventPayload) {
     symbol: payload.symbol + '_USDT',
     side: payload.direction === 'LONG' ? 1 : 3,
     openType: 1,
-    type: orderType, 
+    type: entryPrice?orderType:5, 
     price: entryPrice,
     vol: volume,
     leverage: user.leverage,
@@ -1008,7 +1022,29 @@ private async closePositionForUser(user: any, payload: SpreadEventPayload) {
   }
 
   private async calculatePositionSize(user: any, payload: SpreadEventPayload): Promise<number> {
+    if(payload.whitelisted_size > 0)
+    {
+const detail = await this.mexcService.getDetail(user.webkey, user.proxy, payload.symbol + '_USDT');
 
+
+    const price = await this.mexcService.getPrice(user.webkey, user.proxy, payload.symbol + '_USDT');
+
+    let leverage = user.leverage
+
+		if (leverage > detail.data[0].maxL) leverage = detail.data[0].maxL
+		if (leverage < detail.data[0].minL) leverage = detail.data[0].minL
+
+		const volFixRaw = (payload.whitelisted_size * leverage) / (price.data.indexPrice * detail.data[0].cs)
+
+
+		const rate_fix = detail.data[0].maxV < volFixRaw ? detail.data[0].maxV : volFixRaw
+
+		const openVol = Math.round(payload.whitelisted_size !== 0 ? rate_fix : 0) 
+
+    return openVol;
+    }
+    else
+    {
     const detail = await this.mexcService.getDetail(user.webkey, user.proxy, payload.symbol + '_USDT');
 
 
@@ -1028,5 +1064,7 @@ private async closePositionForUser(user: any, payload: SpreadEventPayload) {
 		const openVol = Math.round(user.value_in_position !== 0 ? rate_fix : 0) 
 
     return openVol;
+    }
+
   }
 }

@@ -101,7 +101,7 @@ export class DexScreenerService implements OnModuleInit {
       liquidity: Number(spread.liquidity),
       marketCap: spread.marketCap ? Number(spread.marketCap) : undefined,
       dexId: spread.dexId,
-      mexcTicker: `${spread.symbol}_USDT`,
+      mexcTicker: `${spread.symbol}_USDT`
     });
   }
 
