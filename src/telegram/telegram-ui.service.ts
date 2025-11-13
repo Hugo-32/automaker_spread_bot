@@ -354,39 +354,32 @@ async handleViewProfile(ctx: MyContext) {
       where: { userId: user.id }
     });
 
-    // Функция для экранирования Markdown символов
-    const escapeMarkdown = (text: string | number | null | undefined): string => {
-      if (text === null || text === undefined) return 'не установлен';
-      return String(text).replace(/[*_`[\]()]/g, '\\$&');
-    };
-
     // Определяем текстовые значения для новых полей
     const fillMarginText = user.fill_margin ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
-    const typeOpenPositionText = user.type_open_position === 1 ? 'GTC 🎯' :'IOC ⚡' 
-                               
+    const typeOpenPositionText = user.type_open_position === 1 ? 'GTC 🎯' : 'IOC ⚡';
 
     const profileText = `
 👤 *Ваш профиль AutoMaker Spread Bot*
 
-📱 *Telegram ID:* ${escapeMarkdown(user.tg_id)}
-⚡ *Плечо:* ${escapeMarkdown(user.leverage)}x
-📈 *Мин\\. спред:* ${escapeMarkdown(user.min_spread)}%
-📉 *Макс\\. спред:* ${user.max_spread ? `${escapeMarkdown(user.max_spread)}%` : 'не установлен'}
-💰 *Позиция:* $${escapeMarkdown(user.value_in_position)}
-🏢 *MCAP:* $${escapeMarkdown(user.mcap.toLocaleString())}
-💧 *Ликвидность:* $${escapeMarkdown(user.liquidity.toLocaleString())}
+📱 *Telegram ID:* ${user.tg_id}
+⚡ *Плечо:* ${user.leverage}x
+📈 *Мин. спред:* ${user.min_spread}%
+📉 *Макс. спред:* ${user.max_spread ? `${user.max_spread}%` : 'не установлен'}
+💰 *Позиция:* $${user.value_in_position}
+🏢 *MCAP:* $${user.mcap.toLocaleString()}
+💧 *Ликвидность:* $${user.liquidity.toLocaleString()}
 
 📊 *Объемы:*
-*5м:* ${user.vol_5m ? `$${escapeMarkdown(user.vol_5m.toLocaleString())}` : 'не установлен'}
-*1ч:* ${user.vol_1h ? `$${escapeMarkdown(user.vol_1h.toLocaleString())}` : 'не установлен'}
-*24ч:* ${user.vol_24h ? `$${escapeMarkdown(user.vol_24h.toLocaleString())}` : 'не установлен'}
+*5м:* ${user.vol_5m ? `$${user.vol_5m.toLocaleString()}` : 'не установлен'}
+*1ч:* ${user.vol_1h ? `$${user.vol_1h.toLocaleString()}` : 'не установлен'}
+*24ч:* ${user.vol_24h ? `$${user.vol_24h.toLocaleString()}` : 'не установлен'}
 
-*Макс\\. кол-во позиций:* ${escapeMarkdown(user.max_count_positions)}
-*Процент проскальзывания:* ${user.max_diff ? `${escapeMarkdown(user.max_diff.toLocaleString())}%` : 'не установлен'}
-*Тейк профит от DEX цены:* ${user.take_profit ? `${escapeMarkdown(user.take_profit.toLocaleString())}%` : 'не установлен'}
-*Стоп-лосс:* ${user.stop_loss ? `${escapeMarkdown(user.stop_loss.toLocaleString())}%` : 'не установлен'}
+*Макс. кол-во позиций:* ${user.max_count_positions}
+*Процент проскальзывания:* ${user.max_diff ? `${user.max_diff.toLocaleString()}%` : 'не установлен'}
+*Тейк профит от DEX цены:* ${user.take_profit ? `${user.take_profit.toLocaleString()}%` : 'не установлен'}
+*Стоп-лосс:* ${user.stop_loss ? `${user.stop_loss.toLocaleString()}%` : 'не установлен'}
 
-🔄 *Прокси:* ${escapeMarkdown(user.proxy)}
+🔄 *Прокси:* ${user.proxy || 'не установлен'}
 
 *💰 Доливка маржи:* ${fillMarginText}
 *🎯 Тип открытия:* ${typeOpenPositionText}
@@ -395,7 +388,7 @@ async handleViewProfile(ctx: MyContext) {
 🚫 *Черный список:* ${blacklistCount} символов
 ✅ *Белый список:* ${whitelistCount} символов
 
-*Обновлено:* ${escapeMarkdown(user.updatedAt.toLocaleString('ru-RU'))}
+*Обновлено:* ${user.updatedAt.toLocaleString('ru-RU')}
     `.trim();
 
     const buttons = Markup.inlineKeyboard([
@@ -890,81 +883,131 @@ async handleEditField(ctx: MyContext) {
     await ctx.answerCbQuery();
   }
 }
-  async handleStatus(ctx: MyContext) {
-    const tgId = ctx.from?.id.toString();
+
+async handleStatus(ctx: MyContext) {
+  const tgId = ctx.from?.id.toString();
+  
+  if (!tgId) {
+    if (ctx.callbackQuery) {
+      await ctx.answerCbQuery('❌ Не удалось определить ваш Telegram ID', { show_alert: true });
+    } else {
+      await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+    }
+    return;
+  }
+
+  try {
+    const user = await this.usersService.findByTgId(tgId);
     
-    if (!tgId) {
+    // Если пользователь активен и пытается выключить - просто выключаем
+    if (user.active) {
+      await this.usersService.update(user.id, { active: false });
       if (ctx.callbackQuery) {
-        await ctx.answerCbQuery('❌ Не удалось определить ваш Telegram ID', { show_alert: true });
-      } else {
-        await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+        await ctx.answerCbQuery('✅ Бот выключен');
+      }
+      // Сохраняем tempData перед показом меню
+      ctx.session.tempData = {
+        statusMessage: '✅ Бот выключен',
+      };
+      await this.showMainMenu(ctx);
+      return;
+    }
+    
+    // Если пользователь неактивен и пытается включить - проверяем webkey
+    if (!user.webkey || user.webkey.trim() === '') {
+      // Отправляем новое сообщение для ввода webkey вместо редактирования существующего
+      const promptMessage = `
+⚠️ *web_key не установлен*
+
+Для работы бота необходимо установить web_key.
+Пожалуйста, введите ваш web_key:
+      `.trim();
+
+      const buttons = Markup.inlineKeyboard([
+        [Markup.button.callback('🔙 Назад', 'main_menu')],
+      ]);
+
+      // Отправляем новое сообщение
+      const sentMessage = await ctx.reply(promptMessage, {
+        parse_mode: 'Markdown' as const,
+        link_preview_options: { is_disabled: true },
+        ...buttons
+      });
+      
+      // Сохраняем ID нового сообщения для будущих обновлений
+      ctx.session.uiMessageId = sentMessage.message_id;
+      ctx.session.action = 'setting_webkey';
+
+      if (ctx.callbackQuery) {
+        await ctx.answerCbQuery();
       }
       return;
     }
-  
+
+    // Если webkey есть, проверяем его работоспособность
+    if (ctx.callbackQuery) {
+      await ctx.answerCbQuery('🔄 Проверяю web_key...');
+    }
+    
     try {
-      const user = await this.usersService.findByTgId(tgId);
+      const userInfo = await this.mexcService.getInfoUser(user.webkey, user.proxy);
       
-      // Если пользователь активен и пытается выключить - просто выключаем и обновляем меню
-      if (user.active) {
-        await this.usersService.update(user.id, { active: false });
-        if (ctx.callbackQuery) {
-          await ctx.answerCbQuery('✅ Бот выключен');
-        }
-        await this.showMainMenu(ctx);
-        return;
-      }
-      
-      // Если пользователь неактивен и пытается включить - проверяем webkey
-      if (!user.webkey || user.webkey.trim() === '') {
-        await this.promptWebkeyUpdate(ctx);
-        if (ctx.callbackQuery) {
-          await ctx.answerCbQuery();
-        }
-        return;
-      }
-  
-      // Если webkey есть, проверяем его работоспособность
-      if (ctx.callbackQuery) {
-        await ctx.answerCbQuery('🔄 Проверяю web_key...');
-      } else {
-        await this.renderUiMessage(ctx, '🔄 Проверяю работоспособность web_key...');
-      }
-      
-      try {
-        const userInfo = await this.mexcService.getInfoUser(user.webkey, user.proxy);
+      if (userInfo && userInfo.code === 0) {
+        // Webkey работает, включаем бота
+        await this.usersService.update(user.id, { active: true });
         
-        if (userInfo && userInfo.code === 0) {
-          // Webkey работает, включаем бота
-          await this.usersService.update(user.id, { active: true });
-          ctx.session.tempData = {
-            statusMessage: '✅ web_key успешно установлен и проверен!\nБот запущен.',
-          };
-          if (ctx.callbackQuery) {
-            await ctx.answerCbQuery('✅ Бот включен');
-          }
-          await this.showMainMenu(ctx);
-        } else {
-          throw new Error('Неверный web_key');
-        }
-      } catch (error) {
-        this.logger.error(`Ошибка при проверке web_key:`, error);
-        await this.usersService.update(user.id, { active: false }).catch(() => undefined);
-        await this.promptWebkeyUpdate(ctx, '❌ web_key не прошел проверку. Пожалуйста, введите новый web_key.');
         if (ctx.callbackQuery) {
-          await ctx.answerCbQuery();
+          await ctx.answerCbQuery('✅ Бот включен');
         }
-      }
-      
-    } catch (error) {
-      this.logger.error(`Error handling status:`, error);
-      if (ctx.callbackQuery) {
-        await ctx.answerCbQuery('❌ Ошибка при обработке запроса', { show_alert: true });
+        
+        // Показываем уведомление об успехе в главном меню
+        ctx.session.tempData = {
+          statusMessage: '✅ web_key успешно проверен! Бот запущен.',
+        };
+        await this.showMainMenu(ctx);
       } else {
-        await ctx.reply('❌ Ошибка при обработке запроса');
+        throw new Error('Неверный web_key');
+      }
+    } catch (error) {
+      this.logger.error(`Ошибка при проверке web_key:`, error);
+      await this.usersService.update(user.id, { active: false }).catch(() => undefined);
+      
+      // Отправляем новое сообщение об ошибке
+      const errorMessage = `
+❌ *web_key не прошел проверку*
+
+Пожалуйста, введите новый web_key:
+      `.trim();
+
+      const buttons = Markup.inlineKeyboard([
+        [Markup.button.callback('🔙 Назад', 'main_menu')],
+      ]);
+
+      // Отправляем новое сообщение
+      const sentMessage = await ctx.reply(errorMessage, {
+        parse_mode: 'Markdown' as const,
+        link_preview_options: { is_disabled: true },
+        ...buttons
+      });
+      
+      // Сохраняем ID нового сообщения
+      ctx.session.uiMessageId = sentMessage.message_id;
+      ctx.session.action = 'setting_webkey';
+
+      if (ctx.callbackQuery) {
+        await ctx.answerCbQuery();
       }
     }
+    
+  } catch (error) {
+    this.logger.error(`Error handling status:`, error);
+    if (ctx.callbackQuery) {
+      await ctx.answerCbQuery('❌ Ошибка при обработке запроса', { show_alert: true });
+    } else {
+      await ctx.reply('❌ Ошибка при обработке запроса');
+    }
   }
+}
 
   private async handleStartWebkeyUpdate(ctx: MyContext) {
     await this.promptWebkeyUpdate(ctx);
@@ -979,29 +1022,27 @@ async handleTextInput(ctx: MyContext) {
   }
 
   const messageText = ctx.message.text;
-  const chatId = ctx.chat?.id;
-  const userMessageId = ctx.message.message_id;
 
-  // Пытаемся удалить сообщение пользователя
-  if (chatId && userMessageId) {
-    try {
-      await ctx.deleteMessage(userMessageId);
-    } catch (error) {
-      this.logger.warn('handleTextInput: failed to delete user message, trying to delete via API', error);
-      
-      // Пробуем удалить через прямой вызов API
-      try {
-        await ctx.telegram.deleteMessage(chatId, userMessageId);
-      } catch (apiError) {
-        this.logger.warn('handleTextInput: failed to delete user message via API', apiError);
-        // Если не удалось удалить, просто логируем и продолжаем
-      }
-    }
+  // Удаляем сообщение пользователя
+  try {
+    await ctx.deleteMessage(ctx.message.message_id);
+  } catch (error) {
+    this.logger.warn('Failed to delete user message:', error);
   }
 
   // Обработка установки webkey
   if (ctx.session.action === 'setting_webkey') {
-    if (messageText === '❌ Отмена') {
+    if (messageText === '❌ Отмена' || messageText === '🔙 Назад') {
+      // Удаляем сообщение с формой ввода
+      if (ctx.session.uiMessageId) {
+        try {
+          await ctx.deleteMessage(ctx.session.uiMessageId);
+        } catch (error) {
+          this.logger.warn('Failed to delete webkey prompt message:', error);
+        }
+        ctx.session.uiMessageId = undefined;
+      }
+      
       ctx.session.action = undefined;
       ctx.session.tempData = { statusMessage: '❌ Ввод webkey отменен' };
       await this.showMainMenu(ctx);
@@ -1019,17 +1060,71 @@ async handleTextInput(ctx: MyContext) {
       const webkey = messageText.trim();
 
       if (!webkey || webkey.length < 10) {
-        await this.promptWebkeyUpdate(ctx, '❌ Webkey слишком короткий. Пожалуйста, введите корректный webkey.');
+        // Обновляем существующее сообщение с ошибкой
+        const errorMessage = `
+❌ Webkey слишком короткий. Пожалуйста, введите корректный web_key:
+
+\`${webkey}\`
+        `.trim();
+
+        const buttons = Markup.inlineKeyboard([
+          [Markup.button.callback('🔙 Назад', 'main_menu')],
+        ]);
+
+        if (ctx.session.uiMessageId) {
+          try {
+            await ctx.telegram.editMessageText(
+              ctx.chat?.id,
+              ctx.session.uiMessageId,
+              undefined,
+              errorMessage,
+              {
+                parse_mode: 'Markdown' as const,
+                link_preview_options: { is_disabled: true },
+                ...buttons
+              }
+            );
+          } catch (error) {
+            this.logger.warn('Failed to edit webkey prompt message:', error);
+          }
+        }
         return;
       }
 
-      await this.renderUiMessage(ctx, '🔄 Проверяю webkey...');
+      // Обновляем сообщение с индикатором загрузки
+      const loadingMessage = '🔄 Проверяю webkey...';
+      if (ctx.session.uiMessageId) {
+        try {
+          await ctx.telegram.editMessageText(
+            ctx.chat?.id,
+            ctx.session.uiMessageId,
+            undefined,
+            loadingMessage,
+            {
+              parse_mode: 'Markdown' as const,
+              link_preview_options: { is_disabled: true },
+            }
+          );
+        } catch (error) {
+          this.logger.warn('Failed to edit webkey prompt message:', error);
+        }
+      }
 
       try {
         const userInfo = await this.mexcService.getInfoUser(webkey, user.proxy);
         if (userInfo && userInfo.code === 0) {
           await this.usersService.update(user.id, { webkey, active: true });
           this.positionWsConsumer.invalidateWebkeyCache(user.id);
+
+          // Удаляем сообщение с формой ввода
+          if (ctx.session.uiMessageId) {
+            try {
+              await ctx.deleteMessage(ctx.session.uiMessageId);
+            } catch (error) {
+              this.logger.warn('Failed to delete webkey prompt message:', error);
+            }
+            ctx.session.uiMessageId = undefined;
+          }
 
           ctx.session.action = undefined;
           ctx.session.tempData = {
@@ -1041,13 +1136,68 @@ async handleTextInput(ctx: MyContext) {
         }
       } catch (error) {
         this.logger.error(`Ошибка при проверке webkey:`, error);
-        await this.promptWebkeyUpdate(ctx, '❌ Webkey не прошел проверку. Попробуйте снова.');
+        
+        // Обновляем сообщение с ошибкой
+        const errorMessage = `
+❌ Webkey не прошел проверку. Попробуйте снова:
+
+\`${webkey}\`
+        `.trim();
+
+        const buttons = Markup.inlineKeyboard([
+          [Markup.button.callback('🔙 Назад', 'main_menu')],
+        ]);
+
+        if (ctx.session.uiMessageId) {
+          try {
+            await ctx.telegram.editMessageText(
+              ctx.chat?.id,
+              ctx.session.uiMessageId,
+              undefined,
+              errorMessage,
+              {
+                parse_mode: 'Markdown' as const,
+                link_preview_options: { is_disabled: true },
+                ...buttons
+              }
+            );
+          } catch (error) {
+            this.logger.warn('Failed to edit webkey prompt message:', error);
+          }
+        }
       }
 
       return;
     } catch (error) {
       this.logger.error(`Error setting webkey:`, error);
-      await this.promptWebkeyUpdate(ctx, '❌ Ошибка при обработке запроса. Пожалуйста, введите webkey снова.');
+      
+      const errorMessage = `
+❌ Ошибка при обработке запроса. Пожалуйста, введите webkey снова:
+
+\`${messageText}\`
+      `.trim();
+
+      const buttons = Markup.inlineKeyboard([
+        [Markup.button.callback('🔙 Назад', 'main_menu')],
+      ]);
+
+      if (ctx.session.uiMessageId) {
+        try {
+          await ctx.telegram.editMessageText(
+            ctx.chat?.id,
+            ctx.session.uiMessageId,
+            undefined,
+            errorMessage,
+            {
+              parse_mode: 'Markdown' as const,
+              link_preview_options: { is_disabled: true },
+              ...buttons
+            }
+          );
+        } catch (error) {
+          this.logger.warn('Failed to edit webkey prompt message:', error);
+        }
+      }
       return;
     }
   }
@@ -1055,26 +1205,6 @@ async handleTextInput(ctx: MyContext) {
   // Обработка добавления в списки
   if (ctx.session.action?.startsWith('adding_')) {
     await this.handleAddSymbolInput(ctx, messageText);
-    return;
-  }
-
-  // Обработка обычных сообщений (когда нет активного действия)
-  if (!ctx.session.action) {
-    if (messageText === '👤 Мой профиль') {
-      await this.handleViewProfile(ctx);
-    } else if (messageText === '⚙️ Настройки') {
-      await this.handleEditProfile(ctx);
-    } else if (messageText === '📋 Управление списками') {
-      await this.handleManageLists(ctx);
-    } else if (messageText === '🏠 Главное меню') {
-      await this.showMainMenu(ctx);
-      await this.ensureMainReplyKeyboard(ctx);
-    } else if (messageText === '💼 Баланс + позиции') {
-      await this.handleBalancePositions(ctx);
-    } else {
-      // Если получено неизвестное сообщение, показываем главное меню
-      await this.showMainMenu(ctx);
-    }
     return;
   }
 
@@ -1167,9 +1297,42 @@ async handleTextInput(ctx: MyContext) {
     }
     return;
   }
+
+  // Обработка обычных сообщений (когда нет активного действия)
+  if (!ctx.session.action) {
+    // Удаляем сообщение пользователя для обычных команд тоже
+    try {
+      await ctx.deleteMessage(ctx.message.message_id);
+    } catch (error) {
+      this.logger.warn('Failed to delete user message:', error);
+    }
+
+    if (messageText === '👤 Мой профиль') {
+      await this.handleViewProfile(ctx);
+    } else if (messageText === '⚙️ Настройки') {
+      await this.handleEditProfile(ctx);
+    } else if (messageText === '📋 Управление списками') {
+      await this.handleManageLists(ctx);
+    } else if (messageText === '🏠 Главное меню') {
+      await this.showMainMenu(ctx);
+      await this.ensureMainReplyKeyboard(ctx);
+    } else if (messageText === '💼 Баланс + позиции') {
+      await this.handleBalancePositions(ctx);
+    } else {
+      // Если получено неизвестное сообщение, показываем главное меню
+      await this.showMainMenu(ctx);
+    }
+    return;
+  }
 }
+
 private async handleAddSymbolInput(ctx: MyContext, messageText: string) {
-  // Сообщение пользователя уже удалено в handleTextInput
+  // Удаляем сообщение пользователя
+  try {
+    await ctx.deleteMessage(ctx.message.message_id);
+  } catch (error) {
+    this.logger.warn('Failed to delete user message in handleAddSymbolInput:', error);
+  }
 
   try {
     const tgId = ctx.from?.id.toString();
@@ -1307,7 +1470,7 @@ private async renderUiMessage(ctx: MyContext, text: string, extra: Record<string
 
   const options = {
     parse_mode: 'Markdown' as const,
-    disable_web_page_preview: true,
+    link_preview_options: { is_disabled: true },
     ...extra,
   };
 
@@ -1366,6 +1529,17 @@ private async renderUiMessage(ctx: MyContext, text: string, extra: Record<string
     ctx.session.uiMessageId = sent.message_id;
   } catch (error) {
     this.logger.error('renderUiMessage: failed to send new message', error);
+    
+    // Пробуем отправить без Markdown как запасной вариант
+    try {
+      const sent = await ctx.reply(this.removeMarkdown(text), {
+        link_preview_options: { is_disabled: true },
+        ...extra
+      });
+      ctx.session.uiMessageId = sent.message_id;
+    } catch (fallbackError) {
+      this.logger.error('renderUiMessage: failed to send fallback message', fallbackError);
+    }
   }
 }
 
@@ -1656,8 +1830,16 @@ async handleBalancePositions(ctx: MyContext) {
 /**
  * Экранирует специальные символы Markdown
  */
-private escapeMarkdown(text: string): string {
-  return text.replace(/[_*[\]()~`>#+\-=|{}.!]/g, '\\$&');
+private escapeMarkdown(text: string | number | null | undefined): string {
+  if (text === null || text === undefined) return 'не установлен';
+  
+  const textStr = String(text);
+  
+  // Экранируем только те символы, которые могут сломать разметку
+  // но оставляем символы, которые используются для форматирования
+  return textStr
+    .replace(/\\([_*\[\]()~`>#+\-=|{}.!])/g, '\\\\$1') // Экранируем обратные слеши
+    .replace(/([_*\[\]()~`>#+\-=|{}.!])/g, '\\$1'); // Экранируем специальные символы
 }
 
 /**
