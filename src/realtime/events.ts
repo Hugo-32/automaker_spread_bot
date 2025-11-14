@@ -17,5 +17,6 @@ export interface SpreadEventPayload {
   mexcTicker?: string;
   ts: number;                 // epoch ms
   meta?: Record<string, any>;
-  whitelisted_size?:number
+  whitelisted_size?:number;
+  whitelisted_min_spread?:number;
 }

@@ -1384,8 +1384,8 @@ private async handleAddSymbolInput(ctx: MyContext, messageText: string) {
       });
     } else {
       // Для белого списка парсим дополнительные параметры
-      let minSpread = 4; // значение по умолчанию
-      let sizeInPos = 5; // значение по умолчанию
+      let minSpread = user.min_spread; // значение по умолчанию
+      let sizeInPos = user.value_in_position; // значение по умолчанию
 
       if (parts.length >= 2) {
         const parsedMinSpread = this.parseNumber(parts[1], 1, 100);

@@ -199,7 +199,7 @@ private getSwapUrl(network: string, dexId?: string, contract?: string): string {
 
 private readonly allowCloseIfExchangeHasPosition = true;
 
-private async processUserSpread(user: any, payload: SpreadEventPayload) {
+private async processUserSpread(user: any, originalPayload: SpreadEventPayload) {
   const webkeyValid = await this.validateWebkey(user);
   if (!webkeyValid) {
     this.logger.log(`⛔️ Webkey невалидный для ${user.tg_id}`);
@@ -227,59 +227,76 @@ private async processUserSpread(user: any, payload: SpreadEventPayload) {
   }
 
   // Проверка белых/черных списков - самый первый фильтр
-  const symbolCheck = await this.checkSymbolLists(user.id, payload.symbol, payload.spread);
+  const symbolCheck = await this.checkSymbolLists(user.id, originalPayload.symbol, originalPayload.spread);
   if (!symbolCheck.allowed) {
-      this.logger.log(`⛔️ Символ ${payload.symbol} не разрешен для ${user.tg_id}: ${symbolCheck.reason}`);
-      return;
-    }
-
-
-    if (payload.event === 'SPREAD_ALERT') {
-      const baseOk = await this.checkUserFilters(user, payload);
-      if (!baseOk) return;
-      
-      const lockKey = `open:user:${user.id}`;
-      await this.lock.withLock(lockKey, async () => {
-        const ok = await this.recheckMaxPositionsWithPending(user);
-        if (!ok) {
-          this.logger.log(`⛔️ Лимит позиций исчерпан для ${user.tg_id} (после recheck)`);
-          return;
-        }
-
-        this.incPending(user.id);
-        try {
-          await this.openPositionForUser(user, payload);
-        } finally {
-          this.decPending(user.id);
-        }
-      });
-    } else if (payload.event === 'SPREAD_CLOSED') {
-  const symbolKey = this.normalizeSymbolKey(payload.symbol);
-  
-  const tracked = this.positionTracker.hasPosition(user.id, symbolKey);
-  if (!tracked && !this.allowCloseIfExchangeHasPosition) {
-    this.logger.log(`⏭️ Пропускаем закрытие ${payload.symbol} для ${user.tg_id} — нет в трекере`);
+    this.logger.log(`⛔️ Символ ${originalPayload.symbol} не разрешен для ${user.tg_id}: ${symbolCheck.reason}`);
     return;
   }
 
-  // Если нет в трекере — проверим биржу; если и там нет — выходим.
-  if (!tracked) {
-    const sx = await this.mexcService.getOpenPositions(user.webkey, user.proxy, payload.mexcTicker || payload.symbol + '_USDT');
-    const hasOnExchange = !!sx?.data?.find((p: any) =>
-      this.normalizeSymbolKey(p.symbol) === symbolKey && p.state === 1
-    );
-    if (!hasOnExchange) {
-      this.logger.log(`⏭️ ${payload.symbol} для ${user.tg_id}: нет ни в трекере, ни на бирже — ничего не делаем`);
+  // Получаем whitelist данные ДО обработки события
+  const whitelisted = await this.prisma.whitelist.findFirst({
+    where: {
+      userId: user.id,
+      OR: [{ symbol: originalPayload.symbol.toUpperCase() }]
+    }
+  });
+
+  // Создаем обогащенный payload (НЕ подставляем 0 по умолчанию)
+  const userPayload = {
+    ...originalPayload,
+    whitelisted_size: whitelisted?.size_in_pos, // undefined если нет значения
+    whitelisted_min_spread: whitelisted?.min_spread
+  };
+
+  if (userPayload.event === 'SPREAD_ALERT') {
+    // Используем userPayload с whitelist данными
+    const baseOk = await this.checkUserFilters(user, userPayload);
+    if (!baseOk) return;
+    
+    const lockKey = `open:user:${user.id}`;
+    await this.lock.withLock(lockKey, async () => {
+      const ok = await this.recheckMaxPositionsWithPending(user);
+      if (!ok) {
+        this.logger.log(`⛔️ Лимит позиций исчерпан для ${user.tg_id} (после recheck)`);
+        return;
+      }
+
+      this.incPending(user.id);
+      try {
+        // Передаем обогащенный userPayload
+        await this.openPositionForUser(user, userPayload);
+      } finally {
+        this.decPending(user.id);
+      }
+    });
+  } else if (userPayload.event === 'SPREAD_CLOSED') {
+    const symbolKey = this.normalizeSymbolKey(userPayload.symbol);
+    
+    const tracked = this.positionTracker.hasPosition(user.id, symbolKey);
+    if (!tracked && !this.allowCloseIfExchangeHasPosition) {
+      this.logger.log(`⏭️ Пропускаем закрытие ${userPayload.symbol} для ${user.tg_id} — нет в трекере`);
       return;
     }
-  }
 
-  // Лок на закрытие (чтобы не слать 2 close одновременно)
-  const lockKey = `close:user:${user.id}:${symbolKey}`;
-  await this.lock.withLock(lockKey, async () => {
-    await this.closePositionForUser(user, { ...payload, symbol: symbolKey });
-  });
- }
+    // Если нет в трекере — проверим биржу; если и там нет — выходим.
+    if (!tracked) {
+      const sx = await this.mexcService.getOpenPositions(user.webkey, user.proxy, userPayload.mexcTicker || userPayload.symbol + '_USDT');
+      const hasOnExchange = !!sx?.data?.find((p: any) =>
+        this.normalizeSymbolKey(p.symbol) === symbolKey && p.state === 1
+      );
+      if (!hasOnExchange) {
+        this.logger.log(`⏭️ ${userPayload.symbol} для ${user.tg_id}: нет ни в трекере, ни на бирже — ничего не делаем`);
+        return;
+      }
+    }
+
+    // Лок на закрытие (чтобы не слать 2 close одновременно)
+    const lockKey = `close:user:${user.id}:${symbolKey}`;
+    await this.lock.withLock(lockKey, async () => {
+      // Для закрытия whitelist данные не нужны, передаем оригинальный payload
+      await this.closePositionForUser(user, { ...userPayload, symbol: symbolKey });
+    });
+  }
 }
 
 private async recheckMaxPositionsWithPending(user: any): Promise<boolean> {
@@ -318,13 +335,19 @@ private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<
     
     const absSpread = Math.abs(payload.spread);
     this.logger.log(`- Спред: ${payload.spread}% (абсолютный: ${absSpread}%), Мин: ${user.min_spread}%, Макс: ${user.max_spread || 'не установлен'}%`);
-    
-    // Проверка спреда
-    if (absSpread < user.min_spread) {
+    if (payload.whitelisted_min_spread !== undefined && payload.whitelisted_min_spread > 0) {
+      if (absSpread < payload.whitelisted_min_spread) {
+        this.logger.log(`❌ Абсолютный спред ${absSpread}% меньше минимального из белого списка ${payload.whitelisted_min_spread}%`);
+        return false;
+      }
+    } else {
+      // Проверка обычного спреда
+      if (absSpread < user.min_spread) {
         this.logger.log(`❌ Абсолютный спред ${absSpread}% меньше минимального ${user.min_spread}%`);
         return false;
+      }
     }
-    
+
     if (user.max_spread && absSpread > user.max_spread) {
         this.logger.log(`❌ Абсолютный спред ${absSpread}% больше максимального ${user.max_spread}%`);
         return false;
@@ -385,17 +408,13 @@ private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<
 /**
  * Проверяет символ по белым и черным спискам пользователя
  */
-private async checkSymbolLists(userId: number, symbol: string, spread:number = 0): Promise<{ allowed: boolean; reason?: string }> {
+private async checkSymbolLists(userId: number, symbol: string, spread: number = 0): Promise<{ allowed: boolean; reason?: string }> {
     try {
-        // Сначала проверяем черный список - имеет высший приоритет
+        // Проверяем черный список
         const blacklisted = await this.prisma.blacklist.findFirst({
             where: {
                 userId: userId,
-                OR: [
-                    // Проверка по символу
-                    { symbol: symbol.toUpperCase() },
-                    // Если есть контракт, проверяем и по нему
-                ]
+                OR: [{ symbol: symbol.toUpperCase() }]
             }
         });
 
@@ -416,9 +435,7 @@ private async checkSymbolLists(userId: number, symbol: string, spread:number = 0
             const whitelisted = await this.prisma.whitelist.findFirst({
                 where: {
                     userId: userId,
-                    OR: [
-                        { symbol: symbol.toUpperCase() },
-                    ]
+                    OR: [{ symbol: symbol.toUpperCase() }]
                 }
             });
 
@@ -428,10 +445,12 @@ private async checkSymbolLists(userId: number, symbol: string, spread:number = 0
                     reason: `символ ${symbol} отсутствует в белом списке` 
                 };
             }
-            if (whitelisted.min_spread < spread && whitelisted.min_spread > 0) {
+
+            // ИСПРАВЛЕННАЯ ЛОГИКА: проверяем минимальный спред
+            if (whitelisted.min_spread > 0 && Math.abs(spread) < whitelisted.min_spread) {
                 return {
                     allowed: false, 
-                    reason: `символ ${symbol} меньше фильтров в белом списке` 
+                    reason: `спред ${Math.abs(spread).toFixed(2)}% меньше минимального ${whitelisted.min_spread}% в белом списке` 
                 };
             }
         }
@@ -439,7 +458,6 @@ private async checkSymbolLists(userId: number, symbol: string, spread:number = 0
         return { allowed: true };
     } catch (error) {
         this.logger.error(`Ошибка проверки списков для пользователя ${userId}:`, error);
-        // В случае ошибки лучше не пропускать символ для безопасности
         return { 
             allowed: false, 
             reason: 'ошибка проверки списков' 
@@ -494,24 +512,22 @@ invalidateWebkeyCache(userId: number) {
   this.logger.log(`Кеш webkey очищен для пользователя ${userId}`);
 }
 
-private async openPositionForUser(user: any, payload: SpreadEventPayload) {
-  // Проверяем существующие позиции в зависимости от настройки fill_margin
+
+
+private async openPositionForUser(user: any, payload: any) {
+  // Проверяем существующие позиции
   if (!user.fill_margin) {
     try {
-      const positions = await this.mexcService.getOpenPositions(
-        user.webkey,
-        user.proxy
-      );
+      const positions = await this.mexcService.getOpenPositions(user.webkey, user.proxy);
       
       if (positions?.data && Array.isArray(positions.data)) {
-        // Ищем позицию по символу (добавляем _USDT для сравнения)
         const searchSymbol = (payload.symbol + '_USDT').toUpperCase();
         const existingPosition = positions.data.find(
           item => item.symbol?.trim().toUpperCase() === searchSymbol
         );
 
         if (existingPosition) {
-          this.logger.log(`⏭️ Пропускаем открытие ${payload.symbol} для ${user.tg_id} - позиция уже открыта и fill_margin=false`);
+          this.logger.log(`⏭️ Пропускаем открытие ${payload.symbol} для ${user.tg_id}`);
           if (user.tg_id && user.tg_id !== 'undefined') {
             await this.sendMessage(
               `⚠️ Позиция по ${payload.symbol}_USDT не открыта: позиция уже существует и fill_margin выключен`,
@@ -530,20 +546,22 @@ private async openPositionForUser(user: any, payload: SpreadEventPayload) {
   let orderType = 5;
   let entryPrice = null;
 
-
+  // Получаем whitelist данные для логирования
   const whitelisted = await this.prisma.whitelist.findFirst({
     where: {
-      userId: user.userId,
-    OR: [
-      { symbol: payload.symbol.toUpperCase() },
-        ]
-      }
-    });
+      userId: user.id,
+      OR: [
+        { symbol: payload.symbol.toUpperCase() },
+      ]
+    }
+  });
 
-    console.log('whitelisted',whitelisted)
+  // Логируем информацию о типе символа
+  const isWhitelisted = !!whitelisted;
+  this.logger.log(`🎯 Открытие позиции для ${user.tg_id}: символ ${payload.symbol}, whitelisted=${isWhitelisted}`);
 
+  // Используем max_diff если настроен
   if (user.max_diff && user.max_diff > 0) {
-    
     const mexcPrice = payload.futurePrice;
 
     if (payload.direction === 'LONG') {
@@ -579,7 +597,7 @@ private async openPositionForUser(user: any, payload: SpreadEventPayload) {
       return;
     }
   }
-  payload.whitelisted_size = whitelisted.size_in_pos
+
   // Расчет объема с обработкой ошибок
   let volume;
   try {
@@ -604,20 +622,25 @@ private async openPositionForUser(user: any, payload: SpreadEventPayload) {
     }
     return;
   }
-  //type - 3 - ioc
-  // type - 1 - gtc
-  orderType = user.type_open_position === 1? 1 : 3;
+
+  // Определяем тип ордера
+  orderType = user.type_open_position === 1 ? 1 : 3;
+
   const orderData = {
     symbol: payload.symbol + '_USDT',
     side: payload.direction === 'LONG' ? 1 : 3,
     openType: 1,
-    type: entryPrice?orderType:5, 
+    type: entryPrice ? orderType : 5, 
     price: entryPrice,
     vol: volume,
     leverage: user.leverage,
   };
 
-  this.logger.log(`🎯 Открытие позиции для ${user.tg_id}:`, orderData);
+  this.logger.log(`🎯 Открытие позиции для ${user.tg_id}:`, {
+    ...orderData,
+    whitelisted: isWhitelisted,
+    whitelist_size: whitelisted?.size_in_pos
+  });
 
   // Отправляем сообщение о спреде, по которому открывается позиция
   if (user.tg_id && user.tg_id !== 'undefined') {
@@ -654,17 +677,20 @@ private async openPositionForUser(user: any, payload: SpreadEventPayload) {
       ? `✅ Позиция открыта успешно`
       : `⚠️ Позиция открыта с предупреждением`;
     
-    const message = `${statusMessage}\n\n` +
+    const whitelistInfo = isWhitelisted ? ` (Whitelist)` : '';
+    const message = `${statusMessage}${whitelistInfo}\n\n` +
                    `• Символ: ${payload.symbol}_USDT\n` +
                    `• Направление: ${payload.direction}\n` +
                    `• Объем: ${orderData.vol}\n` +
                    `• Плечо: ${user.leverage}x\n` +
                    `• Fill Margin: ${user.fill_margin ? 'ВКЛ' : 'ВЫКЛ'}\n` +
                    (entryPrice ? `• Цена входа: ${entryPrice}\n` : '') +
+                   `• Тип: ${isWhitelisted ? 'Whitelist' : 'Обычный'}\n` +
                    `• Результат: ${JSON.stringify(result)}`;
     
     await this.sendMessage(message, user.tg_id);
 
+    // Устанавливаем TP/SL если настроены
     if (user.take_profit || user.stop_loss) {
       await this.setTakeProfitStopLoss(user, payload, result);
     }
@@ -1021,50 +1047,39 @@ private async closePositionForUser(user: any, payload: SpreadEventPayload) {
     }
   }
 
-  private async calculatePositionSize(user: any, payload: SpreadEventPayload): Promise<number> {
-    if(payload.whitelisted_size > 0)
-    {
-const detail = await this.mexcService.getDetail(user.webkey, user.proxy, payload.symbol + '_USDT');
+  private async calculatePositionSize(user: any, payload: any): Promise<number> {
+    try {
+      const detail = await this.mexcService.getDetail(
+        user.webkey, 
+        user.proxy, 
+        payload.symbol + '_USDT'
+      );
+      
+      const price = await this.mexcService.getPrice(
+        user.webkey, 
+        user.proxy, 
+        payload.symbol + '_USDT'
+      );
 
+      let leverage = user.leverage;
+      if (leverage > detail.data[0].maxL) leverage = detail.data[0].maxL;
+      if (leverage < detail.data[0].minL) leverage = detail.data[0].minL;
 
-    const price = await this.mexcService.getPrice(user.webkey, user.proxy, payload.symbol + '_USDT');
+      // ИСПРАВЛЕННАЯ ЛОГИКА: используем whitelist размер только если он явно задан
+      const positionSize = (payload.whitelisted_size !== undefined && payload.whitelisted_size > 0) 
+        ? payload.whitelisted_size 
+        : user.value_in_position;
 
-    let leverage = user.leverage
+      const volFixRaw = (positionSize * leverage) / (price.data.indexPrice * detail.data[0].cs);
+      const rate_fix = detail.data[0].maxV < volFixRaw ? detail.data[0].maxV : volFixRaw;
+      const openVol = Math.round(positionSize !== 0 ? rate_fix : 0);
 
-		if (leverage > detail.data[0].maxL) leverage = detail.data[0].maxL
-		if (leverage < detail.data[0].minL) leverage = detail.data[0].minL
-
-		const volFixRaw = (payload.whitelisted_size * leverage) / (price.data.indexPrice * detail.data[0].cs)
-
-
-		const rate_fix = detail.data[0].maxV < volFixRaw ? detail.data[0].maxV : volFixRaw
-
-		const openVol = Math.round(payload.whitelisted_size !== 0 ? rate_fix : 0) 
-
-    return openVol;
+      this.logger.log(`📊 Расчет объема: whitelist_size=${payload.whitelisted_size}, user_size=${user.value_in_position}, used=${positionSize}, leverage=${leverage}, vol=${openVol}`);
+      
+      return openVol;
+    } catch (error) {
+      this.logger.error(`❌ Ошибка расчета объема позиции:`, error.message);
+      throw error;
     }
-    else
-    {
-    const detail = await this.mexcService.getDetail(user.webkey, user.proxy, payload.symbol + '_USDT');
-
-
-    const price = await this.mexcService.getPrice(user.webkey, user.proxy, payload.symbol + '_USDT');
-
-    let leverage = user.leverage
-
-		if (leverage > detail.data[0].maxL) leverage = detail.data[0].maxL
-		if (leverage < detail.data[0].minL) leverage = detail.data[0].minL
-
-		// Считаем фиксу и процент, проверяем на maxVol
-		const volFixRaw = (user.value_in_position * leverage) / (price.data.indexPrice * detail.data[0].cs)
-
-
-		const rate_fix = detail.data[0].maxV < volFixRaw ? detail.data[0].maxV : volFixRaw
-
-		const openVol = Math.round(user.value_in_position !== 0 ? rate_fix : 0) 
-
-    return openVol;
-    }
-
   }
 }
