@@ -884,128 +884,73 @@ async handleEditField(ctx: MyContext) {
   }
 }
 
+// In TelegramUIService - improve handleStatus method:
 async handleStatus(ctx: MyContext) {
   const tgId = ctx.from?.id.toString();
   
   if (!tgId) {
-    if (ctx.callbackQuery) {
-      await ctx.answerCbQuery('❌ Не удалось определить ваш Telegram ID', { show_alert: true });
-    } else {
-      await ctx.reply('❌ Не удалось определить ваш Telegram ID');
-    }
+    await this.showError(ctx, '❌ Не удалось определить ваш Telegram ID');
     return;
   }
 
   try {
     const user = await this.usersService.findByTgId(tgId);
     
-    // Если пользователь активен и пытается выключить - просто выключаем
+    // If user is active and trying to disable - just disable
     if (user.active) {
       await this.usersService.update(user.id, { active: false });
-      if (ctx.callbackQuery) {
-        await ctx.answerCbQuery('✅ Бот выключен');
-      }
-      // Сохраняем tempData перед показом меню
-      ctx.session.tempData = {
-        statusMessage: '✅ Бот выключен',
-      };
+      await ctx.answerCbQuery?.('✅ Бот выключен');
+      
+      ctx.session.tempData = { statusMessage: '✅ Бот выключен' };
       await this.showMainMenu(ctx);
       return;
     }
     
-    // Если пользователь неактивен и пытается включить - проверяем webkey
+    // If user is inactive and trying to enable - check webkey
     if (!user.webkey || user.webkey.trim() === '') {
-      // Отправляем новое сообщение для ввода webkey вместо редактирования существующего
-      const promptMessage = `
-⚠️ *web_key не установлен*
-
-Для работы бота необходимо установить web_key.
-Пожалуйста, введите ваш web_key:
-      `.trim();
-
-      const buttons = Markup.inlineKeyboard([
-        [Markup.button.callback('🔙 Назад', 'main_menu')],
-      ]);
-
-      // Отправляем новое сообщение
-      const sentMessage = await ctx.reply(promptMessage, {
-        parse_mode: 'Markdown' as const,
-        link_preview_options: { is_disabled: true },
-        ...buttons
-      });
-      
-      // Сохраняем ID нового сообщения для будущих обновлений
-      ctx.session.uiMessageId = sentMessage.message_id;
-      ctx.session.action = 'setting_webkey';
-
-      if (ctx.callbackQuery) {
-        await ctx.answerCbQuery();
-      }
+      await this.promptWebkeyUpdate(ctx, '⚠️ *web_key не установлен*');
       return;
     }
 
-    // Если webkey есть, проверяем его работоспособность
-    if (ctx.callbackQuery) {
-      await ctx.answerCbQuery('🔄 Проверяю web_key...');
-    }
+    // Validate webkey before activation
+    await ctx.answerCbQuery?.('🔄 Проверяю web_key...');
     
     try {
       const userInfo = await this.mexcService.getInfoUser(user.webkey, user.proxy);
       
-      if (userInfo && userInfo.code === 0) {
-        // Webkey работает, включаем бота
+      if (userInfo?.code === 0 || userInfo?.data) {
+        // Webkey is valid, activate bot
         await this.usersService.update(user.id, { active: true });
         
-        if (ctx.callbackQuery) {
-          await ctx.answerCbQuery('✅ Бот включен');
-        }
-        
-        // Показываем уведомление об успехе в главном меню
-        ctx.session.tempData = {
-          statusMessage: '✅ web_key успешно проверен! Бот запущен.',
-        };
+        await ctx.answerCbQuery?.('✅ Бот включен');
+        ctx.session.tempData = { statusMessage: '✅ web_key успешно проверен! Бот запущен.' };
         await this.showMainMenu(ctx);
       } else {
-        throw new Error('Неверный web_key');
+        throw new Error('Invalid API response');
       }
-    } catch (error) {
-      this.logger.error(`Ошибка при проверке web_key:`, error);
-      await this.usersService.update(user.id, { active: false }).catch(() => undefined);
+    } catch (apiError) {
+      this.logger.error('Webkey validation failed:', apiError);
       
-      // Отправляем новое сообщение об ошибке
-      const errorMessage = `
-❌ *web_key не прошел проверку*
-
-Пожалуйста, введите новый web_key:
-      `.trim();
-
-      const buttons = Markup.inlineKeyboard([
-        [Markup.button.callback('🔙 Назад', 'main_menu')],
-      ]);
-
-      // Отправляем новое сообщение
-      const sentMessage = await ctx.reply(errorMessage, {
-        parse_mode: 'Markdown' as const,
-        link_preview_options: { is_disabled: true },
-        ...buttons
-      });
+      // Deactivate bot and prompt for new webkey
+      await this.usersService.update(user.id, { active: false });
       
-      // Сохраняем ID нового сообщения
-      ctx.session.uiMessageId = sentMessage.message_id;
-      ctx.session.action = 'setting_webkey';
-
-      if (ctx.callbackQuery) {
-        await ctx.answerCbQuery();
-      }
+      await this.promptWebkeyUpdate(
+        ctx, 
+        '❌ *web_key не прошел проверку*\n\nПожалуйста, введите новый web_key:'
+      );
     }
     
   } catch (error) {
-    this.logger.error(`Error handling status:`, error);
-    if (ctx.callbackQuery) {
-      await ctx.answerCbQuery('❌ Ошибка при обработке запроса', { show_alert: true });
-    } else {
-      await ctx.reply('❌ Ошибка при обработке запроса');
-    }
+    this.logger.error('Error handling status:', error);
+    await this.showError(ctx, '❌ Ошибка при обработке запроса');
+  }
+}
+
+private async showError(ctx: MyContext, message: string) {
+  if (ctx.callbackQuery) {
+    await ctx.answerCbQuery(message, { show_alert: true });
+  } else {
+    await this.renderSafeMessage(ctx, message);
   }
 }
 
@@ -1830,16 +1775,56 @@ async handleBalancePositions(ctx: MyContext) {
 /**
  * Экранирует специальные символы Markdown
  */
+// In TelegramUIService - replace the escapeMarkdown method:
 private escapeMarkdown(text: string | number | null | undefined): string {
   if (text === null || text === undefined) return 'не установлен';
   
   const textStr = String(text);
   
-  // Экранируем только те символы, которые могут сломать разметку
-  // но оставляем символы, которые используются для форматирования
+  // More comprehensive Markdown escaping
   return textStr
-    .replace(/\\([_*\[\]()~`>#+\-=|{}.!])/g, '\\\\$1') // Экранируем обратные слеши
-    .replace(/([_*\[\]()~`>#+\-=|{}.!])/g, '\\$1'); // Экранируем специальные символы
+    .replace(/\\([_*[\]()~`>#+\-=|{}.!])/g, '\\\\$1')
+    .replace(/([_*[\]()~`>#+\-=|{}.!])/g, '\\$1')
+    .replace(/\-/g, '\\-')  // Escape hyphens
+    .replace(/\./g, '\\.'); // Escape dots
+}
+
+// Alternative: Use HTML parsing instead of Markdown
+private async renderSafeMessage(ctx: MyContext, text: string, extra: Record<string, any> = {}) {
+  const safeText = this.removeMarkdown(text);
+  
+  const options = {
+    parse_mode: 'HTML' as const,
+    link_preview_options: { is_disabled: true },
+    ...extra,
+  };
+
+  try {
+    if (ctx.callbackQuery && 'message' in ctx.callbackQuery) {
+      await ctx.telegram.editMessageText(
+        ctx.chat?.id,
+        ctx.callbackQuery.message.message_id,
+        undefined,
+        safeText,
+        options,
+      );
+    } else {
+      const sent = await ctx.reply(safeText, options);
+      ctx.session.uiMessageId = sent.message_id;
+    }
+  } catch (error) {
+    this.logger.error('Failed to send safe message:', error);
+    // Final fallback - plain text
+    try {
+      const sent = await ctx.reply(safeText, {
+        link_preview_options: { is_disabled: true },
+        ...extra
+      });
+      ctx.session.uiMessageId = sent.message_id;
+    } catch (finalError) {
+      this.logger.error('Complete failure to send message:', finalError);
+    }
+  }
 }
 
 /**
