@@ -500,7 +500,7 @@ export class MexcService {
   
         const response = await firstValueFrom(
           this.httpService.post(
-            'https://futures.mexc.com/api/v1/private/account/asset/analysis/calendar/daily/v3',
+            'https://futures.mexc.com/api/v1/private/account/asset/analysis/v3',
             pnlObj,
             {
               headers: getRandomHeaders(web_key, sign),

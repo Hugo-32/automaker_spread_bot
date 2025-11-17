@@ -5,6 +5,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import axios from 'axios';
 
 interface PnlObject {
+  currency:string;
   startTime: number;
   endTime: number;
   includeUnrealisedPnl: number;
@@ -36,7 +37,7 @@ export class ReportsService {
       const minute = now.getMinutes();
 
       // Еженедельный отчет (воскресенье 19:00)
-      if (day === 0 && hour === 19 && minute === 0) {
+      if (day === 0 && hour === 18 && minute === 0) {
         this.logger.log('🗓️ Наступило воскресенье 19:00 — запускаем еженедельный отчёт!');
         try {
           this.isProcessing = true;
@@ -50,7 +51,7 @@ export class ReportsService {
       }
 
       // Ежедневный отчет (19:00)
-      if (hour === 19 && minute === 0) {
+      if (hour === 18 && minute === 0) {
         this.logger.log('📊 Запуск ежедневного отчёта!');
         try {
           this.isProcessing = true;
@@ -119,7 +120,7 @@ export class ReportsService {
           
           // Проверяем, является ли responseUser ошибкой
           if (responseUser && typeof responseUser === 'object' && responseUser.data) {
-            const summ = responseUser.data.dailyPnlList.reduce((first, second) => first + second, 0);
+            const summ = responseUser.data.historyDailyData.dailyPnlList.reduce((first, second) => first + second, 0);
             const commission = summ * 0.2;
             
             msg += `👤 ${user.tg_id}\n`;
@@ -190,7 +191,7 @@ export class ReportsService {
           const responseUser = await this.processUserPNL(user, 'week');
           
           if (responseUser && typeof responseUser === 'object' && responseUser.data) {
-            const summ = responseUser.data.dailyPnlList.reduce((first, second) => first + second, 0);
+            const summ = responseUser.data.historyDailyData.dailyPnlList.reduce((first, second) => first + second, 0);
             const commission = summ * 0.2;
             
             await this.sendMessageGetId(
@@ -254,29 +255,42 @@ export class ReportsService {
     }
   }
 
-  private async generatePnlObject(user: any, range: string): Promise<PnlObject> {
-    const now = new Date();
-    const endTime = Math.floor(now.getTime());
-    let startTime;
+private async generatePnlObject(user: any, range: string): Promise<PnlObject> {
+  const now = new Date();
+  
+  // Функция для создания даты с московским временем
+  const createMskDate = (date: Date, hours: number, minutes: number, seconds: number): Date => {
+    // Создаем копию даты и устанавливаем время по МСК
+    const mskDate = new Date(date);
+    mskDate.setHours(hours, minutes, seconds, 0);
+    return mskDate;
+  };
 
-    if (range === 'week') {
-      const weekAgo = new Date(now);
-      weekAgo.setDate(now.getDate() - 7);
-      startTime = Math.floor(weekAgo.getTime());
-    } else {
-      const dayAgo = new Date(now);
-      dayAgo.setDate(now.getDate() - 1);
-      startTime = Math.floor(dayAgo.getTime());
-    }
+  // Текущая дата с временем 18:59:59 по МСК для endTime
+  const endTimeDate = createMskDate(now, 18, 59, 59);
+  
+  let startTimeDate;
 
-    return {
-      startTime,
-      endTime,
-      includeUnrealisedPnl: 1,
-      reverse: 0
-    };
+  if (range === 'week') {
+    // Неделю назад с временем 19:00:00 по МСК
+    const weekAgo = new Date(now);
+    weekAgo.setDate(now.getDate() - 8);
+    startTimeDate = createMskDate(weekAgo, 19, 0, 0);
+  } else {
+    // Вчера с временем 19:00:00 по МСК
+    const dayAgo = new Date(now);
+    dayAgo.setDate(now.getDate() - 1);
+    startTimeDate = createMskDate(dayAgo, 19, 0, 0);
   }
 
+  return {
+    currency: "USDT",
+    startTime: Math.floor(startTimeDate.getTime()),
+    endTime: Math.floor(endTimeDate.getTime()),
+    includeUnrealisedPnl: 1,
+    reverse: 0
+  };
+}
   async manualTriggerPNLCheck() {
     this.logger.log('Ручной запуск проверки PNL');
     await this.handlePositionTracking();
