@@ -16,12 +16,24 @@ build-job:
     - docker build -t spread_bot .
     - echo "Docker image built successfully"
 
-test-job:      
+test-job:
+  image: docker:latest
   stage: test
+  services:
+    - docker:dind
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
   script:
     - docker run --rm spread_bot -s -v
 
-deploy-job:      
+deploy-job:
+  image: docker:latest
   stage: deploy
+  services:
+    - docker:dind
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
   script:
     - docker compose up -d
