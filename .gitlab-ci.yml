@@ -15,9 +15,6 @@ build-job:
   script:
     - docker build -t spread_bot .
     - echo "Docker image built successfully"
-  only:
-    - main
-    - tags
 
 test-job:      
   stage: test
