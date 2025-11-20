@@ -4,7 +4,7 @@ stages:
   - test
   - deploy
 
-build:
+build-job:
   image: docker:latest
   stage: build
   services:
@@ -18,7 +18,7 @@ build:
   only:
     - main
     - tags
-    
+
 test-job:      
   stage: test
   script:
