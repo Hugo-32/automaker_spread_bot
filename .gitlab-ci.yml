@@ -37,4 +37,4 @@ deploy-job:
     - docker ps
     - echo "Application deployed successfully"
   only:
-    - main  # деплой только из main ветки
+    - master  # деплой только из main ветки
