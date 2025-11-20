@@ -1,7 +1,10 @@
+version: '3.8'
+
 services:
   spread_bot:
-  image: spread_bot:latest
-  container_name: spread_bot
-  ports:
-  - 80:8000
-  command: "npm start"
+    image: spread_bot:latest
+    container_name: spread_bot
+    ports:
+      - "80:3000"  # исправлен порт 8000 → 3000
+    command: "npm start"
+    restart: unless-stopped

@@ -1,28 +1,40 @@
-
-stages:          
+stages:
   - build
   - deploy
 
 build-job:
-  image: docker:latest
   stage: build
+  image: docker:latest
   services:
     - docker:dind
   variables:
     DOCKER_HOST: tcp://docker:2375
     DOCKER_TLS_CERTDIR: ""
+  before_script:
+    - docker info
   script:
     - docker build -t spread_bot .
     - echo "Docker image built successfully"
-
+  artifacts:
+    when: on_success
+    paths:
+      - docker-compose.yml
 
 deploy-job:
-  image: docker:latest
   stage: deploy
+  image: docker:latest
   services:
     - docker:dind
   variables:
     DOCKER_HOST: tcp://docker:2375
     DOCKER_TLS_CERTDIR: ""
+  before_script:
+    - apk add --no-cache docker-compose  # устанавливаем docker-compose
+    - docker-compose version
   script:
+    - docker build -t spread_bot .  # пересобираем образ
     - docker compose up -d
+    - docker ps
+    - echo "Application deployed successfully"
+  only:
+    - main  # деплой только из main ветки
