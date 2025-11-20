@@ -32,9 +32,7 @@ deploy-job:
     - apk add --no-cache docker-compose  # устанавливаем docker-compose
     - docker-compose version
   script:
-    - docker build -t spread_bot .  # пересобираем образ
     - docker compose up -d
-    - docker ps
     - echo "Application deployed successfully"
   only:
     - master  # деплой только из main ветки
