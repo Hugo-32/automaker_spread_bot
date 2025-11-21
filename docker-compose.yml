@@ -1,8 +1,15 @@
-services:
-  spread_bot:
-    build: .  # ← используем build вместо image
+spread_bot:
+    build: .
     container_name: spread_bot
     ports:
       - "80:3000"
     command: "npm start"
     restart: unless-stopped
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=${DATABASE_URL}
+      - MEXC_API_KEY=${MEXC_API_KEY}
+      - MEXC_SECRET_KEY=${MEXC_SECRET_KEY}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}
+      - TELEGRAM_UI_BOT_TOKEN=${TELEGRAM_UI_BOT_TOKEN}
