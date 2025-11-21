@@ -1,4 +1,7 @@
-spread_bot:
+version: "3.9"
+
+services:
+  spread_bot:
     build: .
     container_name: spread_bot
     ports:
@@ -6,10 +9,9 @@ spread_bot:
     command: "npm start"
     restart: unless-stopped
     environment:
-      - NODE_ENV=production
-      - DATABASE_URL=${DATABASE_URL}
-      - MEXC_API_KEY=${MEXC_API_KEY}
-      - MEXC_SECRET_KEY=${MEXC_SECRET_KEY}
-      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
-      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}
-      - TELEGRAM_UI_BOT_TOKEN=${TELEGRAM_UI_BOT_TOKEN}
+      DATABASE_URL: ${DATABASE_URL}
+      MEXC_API_KEY: ${MEXC_API_KEY}
+      MEXC_SECRET_KEY: ${MEXC_SECRET_KEY}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID}
+      TELEGRAM_UI_BOT_TOKEN: ${TELEGRAM_UI_BOT_TOKEN}
