@@ -3,6 +3,7 @@
 node_modules/
 dist/
 repo/
+open-positions.json
 
 # compiled output
 /dist

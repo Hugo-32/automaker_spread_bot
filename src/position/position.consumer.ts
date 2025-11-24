@@ -9,6 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import { PositionTrackerService } from './position-tracker.service';
 import { networkMapping } from '../market-data/constants';
 import axios from 'axios';
+import { json } from 'stream/consumers';
 @Injectable()
 export class PositionWsConsumer implements OnModuleInit {
   private readonly logger = new Logger(PositionWsConsumer.name);
@@ -227,7 +228,7 @@ private async processUserSpread(user: any, originalPayload: SpreadEventPayload) 
   }
 
   // Проверка белых/черных списков - самый первый фильтр
-  const symbolCheck = await this.checkSymbolLists(user.id, originalPayload.symbol, originalPayload.spread);
+  const symbolCheck = await this.checkSymbolLists(user.id, originalPayload.symbol, originalPayload.spread,originalPayload.event);
   if (!symbolCheck.allowed) {
     this.logger.log(`⛔️ Символ ${originalPayload.symbol} не разрешен для ${user.tg_id}: ${symbolCheck.reason}`);
     return;
@@ -270,8 +271,9 @@ private async processUserSpread(user: any, originalPayload: SpreadEventPayload) 
       }
     });
   } else if (userPayload.event === 'SPREAD_CLOSED') {
+    console.log('key for close',JSON.stringify(userPayload))
     const symbolKey = this.normalizeSymbolKey(userPayload.symbol);
-    
+    console.log('key for close2',symbolKey)
     const tracked = this.positionTracker.hasPosition(user.id, symbolKey);
     if (!tracked && !this.allowCloseIfExchangeHasPosition) {
       this.logger.log(`⏭️ Пропускаем закрытие ${userPayload.symbol} для ${user.tg_id} — нет в трекере`);
@@ -408,7 +410,7 @@ private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<
 /**
  * Проверяет символ по белым и черным спискам пользователя
  */
-private async checkSymbolLists(userId: number, symbol: string, spread: number = 0): Promise<{ allowed: boolean; reason?: string }> {
+private async checkSymbolLists(userId: number, symbol: string, spread: number = 0,event:string): Promise<{ allowed: boolean; reason?: string }> {
     try {
         // Проверяем черный список
         const blacklisted = await this.prisma.blacklist.findFirst({
@@ -447,7 +449,7 @@ private async checkSymbolLists(userId: number, symbol: string, spread: number = 
             }
 
             // ИСПРАВЛЕННАЯ ЛОГИКА: проверяем минимальный спред
-            if (whitelisted.min_spread > 0 && Math.abs(spread) < whitelisted.min_spread) {
+            if ((whitelisted.min_spread > 0 && Math.abs(spread) < whitelisted.min_spread )&& event != "SPREAD_CLOSED") {
                 return {
                     allowed: false, 
                     reason: `спред ${Math.abs(spread).toFixed(2)}% меньше минимального ${whitelisted.min_spread}% в белом списке` 
