@@ -17,6 +17,7 @@ export class ReportsService {
   private readonly logger = new Logger(ReportsService.name);
   private readonly botToken = '8157144535:AAGf9kcOyDgHgjqxv8jhaCYfuQfXABRGrBs';
   private readonly botTokenTop = '8413309374:AAGWQSV27M7p1deYSpEoLIQz_KSOe0DDJaA';
+  private readonly botTokenTop = '8413309374:AAGWQSV27M7p1deYSpEoLIQz_KSOe0DDJaA';
   private isProcessing = false;
 
   constructor(
@@ -38,7 +39,7 @@ export class ReportsService {
       const minute = now.getMinutes();
 
       // Еженедельный отчет (воскресенье 19:00)
-      if (day === 0 && hour === 18 && minute === 48) {
+      if (day === 0 && hour === 21 && minute === 0) {
         try {
           this.isProcessing = true;
           await this.handlePositionTracking();
@@ -51,7 +52,7 @@ export class ReportsService {
       }
 
       // Ежедневный отчет (19:00)
-      if (hour === 22  && minute === 2) {
+      if (hour === 21  && minute === 0) {
         this.logger.log('📊 Запуск ежедневного отчёта!');
         try {
           this.isProcessing = true;
@@ -62,12 +63,39 @@ export class ReportsService {
           this.isProcessing = false;
         }
       }
-    }, 40000); 
+    }, 40_000); 
 
     this.scheduler.addInterval('weekly-report-check', interval);
     this.logger.log('✅ weekly-report-check запущен (проверка каждые 5 секунд)');
   }
 
+  async sendMessageGetId(message: string, chatId: string = '387687069'): Promise<number | null> {
+    if (!this.botToken || !chatId) {
+      this.logger.warn('Telegram bot token or chat ID not configured');
+      return null;
+    }
+
+    try {
+      const url = `https://api.telegram.org/bot${this.botToken}/sendMessage`;
+      const response = await axios.post(url, {
+        chat_id: chatId,
+        text: message,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      });
+
+      const msgId = Number(response?.data?.result?.message_id ?? null);
+      this.logger.log(`Telegram message sent: ${response.status}, id=${msgId}`);
+      return Number.isFinite(msgId) ? msgId : null;
+    } catch (error: any) {
+      this.logger.error(
+        `Failed to send Telegram message: ${error.response?.data?.description || error.message}`,
+      );
+      return null;
+    }
+  }
+
+    async sendMessageGetIdForTop(message: string, chatId: string = '-3350743436'): Promise<number | null> {
   async sendMessageGetId(message: string, chatId: string = '387687069'): Promise<number | null> {
     if (!this.botToken || !chatId) {
       this.logger.warn('Telegram bot token or chat ID not configured');
@@ -140,6 +168,7 @@ export class ReportsService {
       let msg = '';
       let problemUsers = '';
       let top3 = [];
+      let top3 = [];
       for (const user of users) {
         try {
           const responseUser = await this.processUserPNL(user, range);
@@ -152,6 +181,7 @@ export class ReportsService {
             msg += `👤 ${user.tg_id}\n`;
             msg += `💰 Заработано: ${summ.toFixed(0)}$\n`;
             msg += `🎯 Должен в казну: ${commission.toFixed(0)}$\n\n`;
+            top3.push(summ.toFixed(0))
             top3.push(summ.toFixed(0))
           } else {
             // Если это ошибка, добавляем в список проблемных пользователей
@@ -168,14 +198,27 @@ export class ReportsService {
       top3 = top3.slice(0,3)
             console.log(top3)
       let top3Msg ;
+      console.log('1ffff',top3)
+      top3 = top3.sort((a,b)=> b - a)
+            console.log(top3)
+      top3 = top3.slice(0,3)
+            console.log(top3)
+      let top3Msg ;
       // Формируем итоговое сообщение
       let finalMessage = '';
       
       if (range === 'week') {
         finalMessage += '📈 <b>ЕЖЕНЕДЕЛЬНЫЙ ОТЧЕТ</b>\n\n';
         top3Msg+='📈 <b>ЕЖЕНЕДЕЛЬНЫЙ ТОП</b>\n\n';
+        top3Msg+='📈 <b>ЕЖЕНЕДЕЛЬНЫЙ ТОП</b>\n\n';
       } else {
         finalMessage += '📊 <b>ЕЖЕДНЕВНЫЙ ОТЧЕТ</b>\n\n';
+        top3Msg+='📊 <b>ЕЖЕНЕДНЕВНЫЙ ТОП</b>\n\n';
+      }
+
+      for (let i =0;i<3;i++)
+      {
+        top3Msg+=`${i+1} место - ${(top3[i])}\n`
         top3Msg+='📊 <b>ЕЖЕНЕДНЕВНЫЙ ТОП</b>\n\n';
       }
 
@@ -196,8 +239,9 @@ export class ReportsService {
         finalMessage += 'ℹ️ Нет данных для отчета';
       }
       
+      
       await this.sendMessageGetId(finalMessage, '-1003350743436');
-      await this.sendMessageGetIdForTop(top3Msg, '3318608594');
+      await this.sendMessageGetIdForTop(top3Msg, '-1003318608594');
       this.logger.log(`Проверка PNL завершена. Успешно: ${msg ? msg.split('👤').length - 1 : 0}, Проблемы: ${problemUsers ? problemUsers.split('❌').length - 1 : 0}`);
 
     } catch (error) {
