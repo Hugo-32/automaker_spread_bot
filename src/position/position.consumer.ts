@@ -572,26 +572,41 @@ private async validateWebkey(user: any): Promise<WebkeyStatus> {
       );
 
     } catch (err: any) {
-      lastError = err;
+  lastError = err;
 
-      // Ошибки сети/прокси → retry
-      const isNetworkErr =
-        err?.message?.includes('timeout') ||
-        err?.message?.includes('ECONNRESET') ||
-        err?.message?.includes('ECONNREFUSED') ||
-        err?.message?.includes('ENOTFOUND') ||
-        err?.message?.includes('EAI_AGAIN');
+  // 🔥 401 = неверный webkey
+  if (err?.response?.status === 401) {
+    this.logger.warn(`❗ MEXC вернул 401 — web_key НЕВАЛИДНЫЙ`);
 
-      if (isNetworkErr) {
-        this.logger.warn(
-          `🌐 Ошибка сети/proxy при проверке web_key (попытка ${attempt}/${MAX_RETRIES}): ${err.message}`
-        );
-      } else {
-        this.logger.warn(
-          `⚠️ Ошибка mexc при проверке web_key (попытка ${attempt}/${MAX_RETRIES}): ${err.message}`
-        );
-      }
-    }
+    this.webkeyValidationCache.set(user.id, {
+      isValid: false,
+      timestamp: Date.now(),
+    });
+
+    return 'invalid';
+  }
+
+  // 🔁 Ошибка сети/прокси → пробуем retry
+  const isNetworkErr =
+    err?.message?.includes('timeout') ||
+    err?.message?.includes('ECONNRESET') ||
+    err?.message?.includes('ECONNREFUSED') ||
+    err?.message?.includes('ENOTFOUND') ||
+    err?.message?.includes('EAI_AGAIN');
+
+  if (isNetworkErr) {
+    this.logger.warn(
+      `🌐 Ошибка сети/proxy (попытка ${attempt}/${MAX_RETRIES}): ${err.message}`
+    );
+  } else {
+    this.logger.warn(
+      `⚠️ Ошибка mexc (попытка ${attempt}/${MAX_RETRIES}): ${err.message}`
+    );
+  }
+}
+
+
+    
 
     // Подождать перед следующей попыткой
     if (attempt < MAX_RETRIES) {
