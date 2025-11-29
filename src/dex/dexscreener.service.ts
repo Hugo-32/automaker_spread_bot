@@ -265,7 +265,7 @@ private shouldSendSpread(spread: Spread): boolean {
                 ageSec < 3600 ? `${Math.floor(ageSec/60)}m ${ageSec % 60}s` :
                 `${Math.floor(ageSec / 3600)}h ${Math.floor((ageSec % 3600) / 60)}m`;
 
-              const addition = `<blockquote><a href="${link}">Arbitrage</a> with ${symbol} ended ${age}</blockquote>\n\n`;
+              const addition = `<blockquote>✅ <a href="${link}">Arbitrage</a> with ${symbol} ended ${age}</blockquote>\n\n`;
               const newText = m.text.includes(link) ? m.text : (addition + m.text);
               await this.telegramService.editMessageText(m.id, newText);
               m.text = newText;
@@ -469,12 +469,14 @@ private shouldSendSpread(spread: Spread): boolean {
     const absoluteSpread = Math.abs(spread.spread);
     const direction = spread.spread < 0 ? 'Long' : 'Short';
     const emoji = absoluteSpread > 10 ? ' 🔥' : '';
+    const circle = direction === 'Long' 
+      ? absoluteSpread > 30 ? '🟢🟢🟢 ' : absoluteSpread > 20 ? '🟢🟢 ' : absoluteSpread > 10 ? '🟢 ' : ''
+      : absoluteSpread > 30 ? '🔴🔴🔴 ' : absoluteSpread > 20 ? '🔴🔴 ' : absoluteSpread > 10 ? '🔴 ' : '';
 
     const slug = networkMapping.get(spread.network.toLowerCase()) ?? spread.network.toLowerCase();
 
     const mexcUrl = `https://futures.mexc.com/exchange/${spread.symbol}_USDT`;
     const dexUrl = `https://dexscreener.com/${slug}/${spread.contract}`;
-    const swapUrl = this.getSwapUrl(spread.network, spread.dexId, spread.contract);
 
     const vol = (spread as any).volume ?? {};
     const v24 = Number(vol.h24 ?? 0);
@@ -482,12 +484,11 @@ private shouldSendSpread(spread: Spread): boolean {
     const v1  = Number(vol.h1  ?? 0);
     const v5m = Number(vol.m5  ?? 0);
 
-    let message = `<code>${spread.symbol}</code> | ${absoluteSpread.toFixed(2)}% | ${direction}${emoji}\n\n`;
+    let message = `${circle}<code>${spread.symbol}</code> | ${absoluteSpread.toFixed(2)}% | ${direction}${emoji}\n\n`;
     message += `<b>Price <a href="${mexcUrl}">MEXC</a>:</b> $${spread.futurePrice}\n`;
     message += `<b>Price <a href="${dexUrl}">Dexscreener</a>:</b> $${spread.spotPrice}\n\n`;
     message += `<b>CA:</b> <code>${spread.contract}</code>\n`;
     message += `<b>Chain:</b> <code>${spread.network.toLowerCase()}</code>\n`;
-    if (swapUrl) message += `<b>Swap:</b> <a href="${swapUrl}">${spread.dexId}</a>\n\n`;
 
     const volParts: string[] = [];
     if (v5m > 0) volParts.push(`5m - $${v5m.toLocaleString('en-US')}`);
@@ -505,42 +506,6 @@ private shouldSendSpread(spread: Spread): boolean {
     message += `<b>Links:</b> <a href="https://t.me/automaker_main">Channel</a> | <a href="https://t.me/dca_track">DCA Tracker</a>`
 
     return message;
-  }
-
-  private getSwapUrl(network: string, dexId?: string, contract?: string): string {
-    if (!contract) return '';
-    const net = String(network).toLowerCase();
-    const chainSlug = {
-      eth: 'ethereum',
-      arb: 'arbitrum',
-      base: 'base',
-      matic: 'polygon',
-      bsc: 'bsc',
-    }[net] ?? net;
-
-    // Uniswap v2/v3 на основных EVM сетях
-    if (dexId && /uniswap/i.test(dexId)) {
-      return `https://app.uniswap.org/swap?outputCurrency=${contract}&chain=${chainSlug}`;
-    }
-
-    // PancakeSwap (BSC)
-    if (dexId && /pancake|pcs/i.test(dexId)) {
-      return `https://pancakeswap.finance/swap?outputCurrency=${contract}`;
-    }
-
-    // QuickSwap (Polygon)
-    if (dexId && /quickswap/i.test(dexId)) {
-      return `https://quickswap.exchange/#/swap?outputCurrency=${contract}`;
-    }
-
-    // Sushi (универсально, при необходимости)
-    if (dexId && /sushi/i.test(dexId)) {
-      return `https://www.sushi.com/swap?outputCurrency=${contract}`;
-    }
-
-    // Fallback — страница пары на Dexscreener
-    const slug = networkMapping.get(net) ?? net;
-    return `https://dexscreener.com/${slug}/${contract}`;
   }
 
   async getTokenDexInfo(
