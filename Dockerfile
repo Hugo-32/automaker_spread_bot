@@ -8,6 +8,7 @@ COPY prisma ./prisma/
 RUN npm install
 
 # Генерация Prisma клиента
+RUN npx primsma db push
 RUN npx prisma generate
 
 COPY . .
