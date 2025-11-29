@@ -12,6 +12,7 @@ export class CreateUserDto
     liquidity:number;
     vol_5m?:number;
     vol_1h?:number;
+    whitelist_enabled?:boolean;
     vol_24h?:number;
     take_profit?:number;
     stop_loss?:number;

@@ -94,6 +94,10 @@ export class UpdateUserDto extends PartialType(CreateUserDto) {
   @IsBoolean()
   fill_margin?: boolean; 
 
+    @IsOptional() 
+  @IsBoolean()
+  whitelist_enabled?:boolean;
+
   @IsOptional()
   @IsNumber()
   @IsIn([1, 3]) 

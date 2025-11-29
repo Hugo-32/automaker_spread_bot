@@ -23,7 +23,8 @@ model User {
   vol_5m              Float?
   vol_1h              Float?
   vol_24h             Float?
-  fill_margin         Boolean @default(false)
+  fill_margin         Boolean   @default(false)
+  whitelist_enabled   Boolean   @default(true) 
   type_open_position  Int?
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
@@ -32,12 +33,12 @@ model User {
   stop_loss           Float?
   take_profit         Float?
 
-  // Связи с списками
   blacklist           Blacklist[]
   whitelist           Whitelist[]
 
   @@map("users")
 }
+
 
 model Blacklist {
   id        Int      @id @default(autoincrement())

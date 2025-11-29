@@ -10,6 +10,8 @@ import { PositionTrackerService } from './position-tracker.service';
 import { networkMapping } from '../market-data/constants';
 import axios from 'axios';
 import { json } from 'stream/consumers';
+type WebkeyStatus = 'valid' | 'invalid' | 'error';
+
 @Injectable()
 export class PositionWsConsumer implements OnModuleInit {
   private readonly logger = new Logger(PositionWsConsumer.name);
@@ -202,8 +204,18 @@ private readonly allowCloseIfExchangeHasPosition = true;
 
 private async processUserSpread(user: any, originalPayload: SpreadEventPayload) {
   const webkeyValid = await this.validateWebkey(user);
-  if (!webkeyValid) {
-    this.logger.log(`⛔️ Webkey невалидный для ${user.tg_id}`);
+
+  if (webkeyValid === 'error') {
+  this.logger.warn(`⚠️ Временная ошибка проверки web_key для ${user.tg_id}. Пропускаем сигнал.`);
+  return;
+}
+
+if (webkeyValid === 'invalid') {
+  // отключаем пользователя
+
+
+
+    this.logger.log(`⛔️ web_key невалидный для ${user.tg_id}`);
 
     await this.prisma.user.update({
       where: { id: user.id },
@@ -214,11 +226,11 @@ private async processUserSpread(user: any, originalPayload: SpreadEventPayload) 
 
     if (user.tg_id) {
       const message =
-        `⚠️ Ваш webkey больше не валиден. Бот автоматически остановлен.\n\n` +
-        `Нажмите кнопку ниже, чтобы обновить webkey и снова запустить бота.`;
+        `⚠️ Ваш web_key больше не валиден. Бот автоматически остановлен.\n\n` +
+        `Нажмите кнопку ниже, чтобы обновить web_key и снова запустить бота.`;
       const keyboard = {
         inline_keyboard: [
-          [{ text: '🔄 Обновить webkey', callback_data: 'start_webkey_update' }],
+          [{ text: '🔄 Обновить web_key', callback_data: 'start_webkey_update' }],
           [{ text: '🏠 Главное меню', callback_data: 'main_menu' }],
         ],
       };
@@ -228,26 +240,35 @@ private async processUserSpread(user: any, originalPayload: SpreadEventPayload) 
   }
 
   // Проверка белых/черных списков - самый первый фильтр
-  const symbolCheck = await this.checkSymbolLists(user.id, originalPayload.symbol, originalPayload.spread,originalPayload.event);
+    const symbolCheck = await this.checkSymbolLists(
+    user,
+    originalPayload.symbol,
+    originalPayload.spread,
+    originalPayload.event,
+  );
   if (!symbolCheck.allowed) {
     this.logger.log(`⛔️ Символ ${originalPayload.symbol} не разрешен для ${user.tg_id}: ${symbolCheck.reason}`);
     return;
   }
 
-  // Получаем whitelist данные ДО обработки события
-  const whitelisted = await this.prisma.whitelist.findFirst({
-    where: {
-      userId: user.id,
-      OR: [{ symbol: originalPayload.symbol.toUpperCase() }]
-    }
-  });
+  // Получаем whitelist данные ТОЛЬКО если whitelist_enabled включён
+  let whitelisted: any = null;
+  if (user.whitelist_enabled) {
+    whitelisted = await this.prisma.whitelist.findFirst({
+      where: {
+        userId: user.id,
+        OR: [{ symbol: originalPayload.symbol.toUpperCase() }]
+      }
+    });
+  }
 
-  // Создаем обогащенный payload (НЕ подставляем 0 по умолчанию)
+  // Создаём обогащённый payload
   const userPayload = {
     ...originalPayload,
-    whitelisted_size: whitelisted?.size_in_pos, // undefined если нет значения
-    whitelisted_min_spread: whitelisted?.min_spread
+    whitelisted_size: user.whitelist_enabled ? whitelisted?.size_in_pos : undefined,
+    whitelisted_min_spread: user.whitelist_enabled ? whitelisted?.min_spread : undefined,
   };
+
 
   if (userPayload.event === 'SPREAD_ALERT') {
     // Используем userPayload с whitelist данными
@@ -410,108 +431,185 @@ private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<
 /**
  * Проверяет символ по белым и черным спискам пользователя
  */
-private async checkSymbolLists(userId: number, symbol: string, spread: number = 0,event:string): Promise<{ allowed: boolean; reason?: string }> {
-    try {
-        // Проверяем черный список
-        const blacklisted = await this.prisma.blacklist.findFirst({
-            where: {
-                userId: userId,
-                OR: [{ symbol: symbol.toUpperCase() }]
-            }
-        });
+/**
+ * Проверяет символ по белым и чёрным спискам пользователя
+ * Учитывает флаг user.whitelist_enabled:
+ *  - blacklist работает всегда
+ *  - whitelist применяется только если включён
+ */
+private async checkSymbolLists(
+  user: any,
+  symbol: string,
+  spread: number = 0,
+  event: string,
+): Promise<{ allowed: boolean; reason?: string }> {
+  const userId = user.id;
 
-        if (blacklisted) {
-            return { 
-                allowed: false, 
-                reason: `символ ${symbol} находится в черном списке` 
-            };
-        }
-
-        // Проверяем, есть ли у пользователя белый список
-        const hasWhitelist = await this.prisma.whitelist.findFirst({
-            where: { userId: userId }
-        });
-
-        // Если белый список существует, проверяем вхождение символа
-        if (hasWhitelist) {
-            const whitelisted = await this.prisma.whitelist.findFirst({
-                where: {
-                    userId: userId,
-                    OR: [{ symbol: symbol.toUpperCase() }]
-                }
-            });
-
-            if (!whitelisted) {
-                return {
-                    allowed: false, 
-                    reason: `символ ${symbol} отсутствует в белом списке` 
-                };
-            }
-
-            // ИСПРАВЛЕННАЯ ЛОГИКА: проверяем минимальный спред
-            if ((whitelisted.min_spread > 0 && Math.abs(spread) < whitelisted.min_spread )&& event != "SPREAD_CLOSED") {
-                return {
-                    allowed: false, 
-                    reason: `спред ${Math.abs(spread).toFixed(2)}% меньше минимального ${whitelisted.min_spread}% в белом списке` 
-                };
-            }
-        }
-
-        return { allowed: true };
-    } catch (error) {
-        this.logger.error(`Ошибка проверки списков для пользователя ${userId}:`, error);
-        return { 
-            allowed: false, 
-            reason: 'ошибка проверки списков' 
-        };
-    }
-}
-
-private async validateWebkey(user: any): Promise<boolean> {
   try {
-    if (!user.webkey || user.webkey.trim() === '') {
-      return false;
-    }
+    const upperSymbol = symbol.toUpperCase();
 
-    // Проверяем кеш
-    const cached = this.webkeyValidationCache.get(user.id);
-    const now = Date.now();
-    
-    if (cached && (now - cached.timestamp) < this.WEBKEY_CACHE_TTL) {
-      // Используем кешированное значение
-      return cached.isValid;
-    }
-
-    // Если кеш устарел или отсутствует - проверяем webkey
-    const userInfo = await this.mexcService.getInfoUser(user.webkey, user.proxy);
-    
-    // Проверяем код ответа - если не 0, webkey невалидный
-    const isValid = userInfo && userInfo.code === 0;
-    
-    // Сохраняем в кеш
-    this.webkeyValidationCache.set(user.id, {
-      isValid,
-      timestamp: now
+    // 1) Чёрный список — ВСЕГДА активен
+    const blacklisted = await this.prisma.blacklist.findFirst({
+      where: {
+        userId,
+        symbol: upperSymbol,
+      },
     });
-    
-    return isValid;
-  } catch (error) {
-    this.logger.error(`Ошибка проверки webkey для ${user.tg_id}:`, error.message);
-    
-    // При ошибке проверяем кеш - если недавно был валидный, используем его
-    const cached = this.webkeyValidationCache.get(user.id);
-    if (cached && (Date.now() - cached.timestamp) < this.WEBKEY_CACHE_TTL) {
-      return cached.isValid;
+
+    if (blacklisted) {
+      return {
+        allowed: false,
+        reason: `символ ${symbol} находится в черном списке`,
+      };
     }
-    
-    return false;
+
+    // 2) Если whitelist выключен — просто выходим, символ разрешён
+    if (!user.whitelist_enabled) {
+      return { allowed: true };
+    }
+
+    // 3) Если whitelist включён — работаем как раньше:
+    //    если у пользователя есть записи в WL, то торгуем ТОЛЬКО ими
+    const hasWhitelist = await this.prisma.whitelist.findFirst({
+      where: { userId },
+    });
+
+    if (hasWhitelist) {
+      const whitelisted = await this.prisma.whitelist.findFirst({
+        where: {
+          userId,
+          symbol: upperSymbol,
+        },
+      });
+
+      if (!whitelisted) {
+        return {
+          allowed: false,
+          reason: `символ ${symbol} отсутствует в белом списке`,
+        };
+      }
+
+      // проверка min_spread из WL (кроме SPREAD_CLOSED)
+      const absSpread = Math.abs(spread);
+      if (
+        event !== 'SPREAD_CLOSED' &&
+        whitelisted.min_spread > 0 &&
+        absSpread < whitelisted.min_spread
+      ) {
+        return {
+          allowed: false,
+          reason: `спред ${absSpread.toFixed(
+            2,
+          )}% меньше минимального ${whitelisted.min_spread}% в белом списке`,
+        };
+      }
+    }
+
+    return { allowed: true };
+  } catch (error) {
+    this.logger.error(
+      `Ошибка проверки списков для пользователя ${userId}:`,
+      error,
+    );
+    return {
+      allowed: false,
+      reason: 'ошибка проверки списков',
+    };
   }
 }
+
+
+
+private async validateWebkey(user: any): Promise<WebkeyStatus> {
+  const MAX_RETRIES = 3;
+  const RETRY_DELAY = 350; // мс
+
+  if (!user.webkey || user.webkey.trim() === '') {
+    return 'invalid';
+  }
+
+  const cached = this.webkeyValidationCache.get(user.id);
+  const now = Date.now();
+  
+  // используем кеш, если не устарел
+  if (cached && (now - cached.timestamp) < this.WEBKEY_CACHE_TTL) {
+    return cached.isValid ? 'valid' : 'invalid';
+  }
+
+  // Реальные коды mexc, указывающие на неправильную подпись или ключ
+  const invalidKeyCodes = [10002, 20022, 20028, 200002, 602];
+
+// 🔁 Функция sleep
+  const delay = (ms: number) => new Promise(res => setTimeout(res, ms));
+
+  let lastError: any = null;
+
+  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      const userInfo = await this.mexcService.getInfoUser(user.webkey, user.proxy);
+
+      if (!userInfo) {
+        lastError = 'Empty response';
+        throw new Error('Empty response');
+      }
+
+      // VALID
+      if (userInfo.code === 0) {
+        this.webkeyValidationCache.set(user.id, { isValid: true, timestamp: now });
+        return 'valid';
+      }
+
+      // INVALID KEY (реально неверная подпись)
+      if (invalidKeyCodes.includes(userInfo.code)) {
+        this.webkeyValidationCache.set(user.id, { isValid: false, timestamp: now });
+        return 'invalid';
+      }
+
+      // Другие коды mexc → это временная ошибка, пробуем retry
+      lastError = userInfo;
+      this.logger.warn(
+        `⚠️ Временная ошибка mexc при проверке web_key (попытка ${attempt}/${MAX_RETRIES}): code=${userInfo.code}`
+      );
+
+    } catch (err: any) {
+      lastError = err;
+
+      // Ошибки сети/прокси → retry
+      const isNetworkErr =
+        err?.message?.includes('timeout') ||
+        err?.message?.includes('ECONNRESET') ||
+        err?.message?.includes('ECONNREFUSED') ||
+        err?.message?.includes('ENOTFOUND') ||
+        err?.message?.includes('EAI_AGAIN');
+
+      if (isNetworkErr) {
+        this.logger.warn(
+          `🌐 Ошибка сети/proxy при проверке web_key (попытка ${attempt}/${MAX_RETRIES}): ${err.message}`
+        );
+      } else {
+        this.logger.warn(
+          `⚠️ Ошибка mexc при проверке web_key (попытка ${attempt}/${MAX_RETRIES}): ${err.message}`
+        );
+      }
+    }
+
+    // Подождать перед следующей попыткой
+    if (attempt < MAX_RETRIES) {
+      await delay(RETRY_DELAY);
+    }
+  }
+
+  // Все попытки не дали ответа → временная ошибка
+  this.logger.error(`❌ validateWebkey: все ${MAX_RETRIES} попыток закончились ошибкой`, lastError);
+
+  return 'error'; // ВАЖНО: НЕ отключаем юзера!
+}
+
 
 // Добавьте метод для очистки кеша при обновлении webkey
 invalidateWebkeyCache(userId: number) {
   this.webkeyValidationCache.delete(userId);
-  this.logger.log(`Кеш webkey очищен для пользователя ${userId}`);
+  this.logger.log(`Кеш web_key очищен для пользователя ${userId}`);
 }
 
 

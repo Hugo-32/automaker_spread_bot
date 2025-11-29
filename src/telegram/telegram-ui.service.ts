@@ -60,7 +60,8 @@ export class TelegramUIService implements OnModuleInit {
   private setupHandlers() {
     // Стартовое сообщение
     this.bot.start(this.handleStart.bind(this));
-    
+    this.bot.action('toggle_whitelist_usage', this.handleToggleWhitelistUsage.bind(this));
+
     // Главное меню
     this.bot.command('menu', this.showMainMenu.bind(this));
     // Баланс + позиции
@@ -68,6 +69,18 @@ export class TelegramUIService implements OnModuleInit {
     
     // Просмотр профиля
     this.bot.action('view_profile', this.handleViewProfile.bind(this));
+
+      // Главное меню списков
+  this.bot.action('manage_lists', this.handleManageLists.bind(this));
+  this.bot.action('export_whitelist_json', this.handleExportWhitelistJson.bind(this));
+  this.bot.action('import_whitelist_json', this.handleImportWhitelistJson.bind(this));
+  // Новые подменю
+  this.bot.action('whitelist_menu', this.handleWhitelistMenu.bind(this));
+  this.bot.action('blacklist_menu', this.handleBlacklistMenu.bind(this));
+
+  // 👇 ДОБАВЬ ЭТО
+  this.bot.action('bulk_edit_whitelist', this.handleBulkEditWhitelist.bind(this));
+
     
     // Обработчик переключения статуса
     this.bot.action('toggle_status', this.handleStatus.bind(this));
@@ -115,6 +128,99 @@ export class TelegramUIService implements OnModuleInit {
     // Обновление баланса и позиций
     
   }
+
+async handleImportWhitelistJson(ctx: MyContext) {
+  ctx.session.action = 'import_whitelist_json';
+  ctx.session.listType = 'whitelist';
+
+  const msg = `
+📥 *Импорт белого списка из JSON*
+
+Отправьте JSON в формате массива объектов:
+
+\`\`\`json
+[
+  { "symbol": "BTC", "min_spread": 4, "size_in_pos": 50 },
+  { "symbol": "ETH" },
+  { "symbol": "SOL", "size_in_pos": 25 }
+]
+\`\`\`
+
+• *symbol* — обязательное поле (строка, будет приведено к верхнему регистру)
+• *min_spread* — необязательное (если нет — берётся из ваших базовых настроек)
+• *size_in_pos* — необязательное (если нет — берётся из ваших базовых настроек)
+
+⚠️ Для уже существующих символов в белом списке значения будут *обновлены*.
+`.trim();
+
+  const buttons = Markup.inlineKeyboard([
+    [Markup.button.callback('❌ Отмена', 'whitelist_menu')],
+  ]);
+
+  await this.renderUiMessage(ctx, msg, { ...buttons });
+  if (ctx.callbackQuery) await ctx.answerCbQuery();
+}
+
+
+async handleExportWhitelistJson(ctx: MyContext) {
+  const tgId = ctx.from?.id.toString();
+  if (!tgId) {
+    await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+    return;
+  }
+
+  try {
+    const user = await this.usersService.findByTgId(tgId);
+
+    const items = await this.prisma.whitelist.findMany({
+      where: { userId: user.id },
+      orderBy: { symbol: 'asc' },
+    });
+
+    if (!items.length) {
+      const msg = '✅ Ваш белый список пуст — экспортировать пока нечего.';
+      await this.renderUiMessage(ctx, msg, {
+        ...Markup.inlineKeyboard([
+          [Markup.button.callback('➕ Добавить в белый список', 'add_to_whitelist')],
+          [Markup.button.callback('🔙 Назад', 'whitelist_menu')],
+        ]),
+      });
+      if (ctx.callbackQuery) await ctx.answerCbQuery();
+      return;
+    }
+
+    const data = items.map((it) => ({
+      symbol: it.symbol,
+      min_spread: it.min_spread,
+      size_in_pos: it.size_in_pos,
+    }));
+
+    const json = JSON.stringify(data, null, 2);
+
+    const msg = [
+      '📤 *Экспорт белого списка*',
+      '',
+      'Ваш список в формате JSON (можно скопировать и сохранить):',
+      '```json',
+      json,
+      '```',
+      '',
+      'Этот JSON можно потом вставить обратно через *Импорт из JSON*.',
+    ].join('\n');
+
+    await this.renderUiMessage(ctx, msg, {
+      parse_mode: 'Markdown' as const,
+      ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Назад', 'whitelist_menu')]]),
+    });
+    if (ctx.callbackQuery) await ctx.answerCbQuery();
+  } catch (error) {
+    this.logger.error('Error exporting whitelist JSON:', error);
+    await this.renderUiMessage(ctx, '❌ Ошибка при экспорте белого списка', {
+      ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Назад', 'whitelist_menu')]]),
+    });
+  }
+}
+
 
   async handleStart(ctx: MyContext) {
     const tgId = ctx.from?.id.toString();
@@ -249,6 +355,9 @@ async handleWhitelistMenu(ctx: MyContext) {
   const kb = Markup.inlineKeyboard([
     [Markup.button.callback('👁️ Просмотреть белый список', 'view_whitelist')],
     [Markup.button.callback('➕ Добавить в белый список', 'add_to_whitelist')],
+    [Markup.button.callback('✏️ Массово изменить спред/размер', 'bulk_edit_whitelist')],
+    [Markup.button.callback('📤 Экспорт JSON', 'export_whitelist_json')],
+    [Markup.button.callback('📥 Импорт из JSON', 'import_whitelist_json')],
     [Markup.button.callback('🔙 Назад', 'manage_lists')],
   ]);
 
@@ -257,6 +366,7 @@ async handleWhitelistMenu(ctx: MyContext) {
     await ctx.answerCbQuery();
   }
 }
+
 
 async handleBlacklistMenu(ctx: MyContext) {
   const msg = `
@@ -344,6 +454,7 @@ async handleViewProfile(ctx: MyContext) {
       await ctx.reply('❌ Профиль не найден. Пожалуйста, зарегистрируйтесь через веб-интерфейс или обратитесь к администратору.');
       return;
     }
+const whitelistStatusText = user.whitelist_enabled ? 'ВКЛ 🟢 (используется)' : 'ВЫКЛ 🔴 (игнорируется)';
 
     // Получаем статистику по спискам
     const blacklistCount = await this.prisma.blacklist.count({
@@ -387,6 +498,8 @@ async handleViewProfile(ctx: MyContext) {
 📋 *Списки:*
 🚫 *Черный список:* ${blacklistCount} символов
 ✅ *Белый список:* ${whitelistCount} символов
+✅ *Режим белого списка:* ${whitelistStatusText}
+
 
 *Обновлено:* ${user.updatedAt.toLocaleString('ru-RU')}
     `.trim();
@@ -424,12 +537,14 @@ async handleManageLists(ctx: MyContext) {
 
     const statusMessage = ctx.session.tempData?.statusMessage;
     ctx.session.tempData = undefined;
+const whitelistStatusText = user.whitelist_enabled ? 'ВКЛ 🟢 (используется)' : 'ВЫКЛ 🔴 (игнорируется)';
 
-    const baseMessage = `
+const baseMessage = `
 📋 *Управление списками*
 
 • 🚫 Черный список: ${blacklistCount}
 • ✅ Белый список: ${whitelistCount}
+• ✅ Режим белого списка: ${whitelistStatusText}
 
 Выберите, с каким списком работать:
 `.trim();
@@ -608,6 +723,35 @@ private async showList(ctx: MyContext, listType: 'blacklist' | 'whitelist', page
     await this.showAddSymbolPrompt(ctx);
   }
 
+async handleBulkEditWhitelist(ctx: MyContext) {
+  ctx.session.action = 'editing_whitelist_bulk';
+  ctx.session.listType = 'whitelist';
+
+  const msg = `
+✏️ *Массовое изменение белого списка*
+
+Введите *ДВА* значения через пробел:
+\`МИН_СПРЕД РАЗМЕР_ПОЗИЦИИ\`
+
+*Примеры:*
+• \`4 50\` — всем токенам в белом списке поставить:
+   • минимальный спред = 4%
+   • размер позиции = $50
+
+⚠️ *Важно:* изменения применятся *ко всем* токенам в вашем белом списке.
+`.trim();
+
+  const buttons = Markup.inlineKeyboard([
+    [Markup.button.callback('❌ Отмена', 'whitelist_menu')]
+  ]);
+
+  await this.renderUiMessage(ctx, msg, { ...buttons });
+  if (ctx.callbackQuery) {
+    await ctx.answerCbQuery();
+  }
+}
+
+
 private async showAddSymbolPrompt(ctx: MyContext) {
   const listType = ctx.session.listType;
   const listName = listType === 'blacklist' ? 'черный список' : 'белый список';
@@ -742,48 +886,54 @@ ${listIcon} *Добавление символа в ${listName}*
     const user = await this.usersService.findByTgId(tgId);
     
     // Определяем текстовые значения для новых полей
-    const fillMarginText = user.fill_margin ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
-    const typeOpenPositionText = user.type_open_position === 1 ? 'GTC 🎯' : 'IOC ⚡';
+const fillMarginText = user.fill_margin ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
+const typeOpenPositionText = user.type_open_position === 1 ? 'GTC 🎯' : 'IOC ⚡';
+const whitelistUsageText = user.whitelist_enabled ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
+
 
     const statusMessage = ctx.session.tempData?.statusMessage;
     ctx.session.tempData = undefined;
 
     const buttons = Markup.inlineKeyboard([
-      [
-        Markup.button.callback('⚡ Плечо', 'edit_leverage'),
-        Markup.button.callback('💰 Размер позиции', 'edit_value_in_position'),
-      ],
-      [
-        Markup.button.callback('📊 Мин/Макс спред', 'edit_spreads'),
-        Markup.button.callback('📊 Объемы', 'edit_volumes'),
-      ],
-      [
-        Markup.button.callback('🏢 MCAP', 'edit_mcap'),
-        Markup.button.callback('💧 Ликвидность', 'edit_liquidity'),
-      ],
-      [
-        Markup.button.callback('🔄 Макс. кол-во позиций', 'edit_max_count_positions'),
-        Markup.button.callback('🔄 Процент проскальзывания', 'edit_max_diff'),
-      ],
-      [
-        Markup.button.callback('🔄 Стоп-лосс', 'edit_stop_loss'),
-        Markup.button.callback('🔄 Тейк профит от DEX цены', 'edit_take_profit'),
-      ],
-      [
-        Markup.button.callback('🔄 Прокси', 'edit_proxy'),
-      ],
-      [
-        Markup.button.callback(`💰 Доливка маржи: ${fillMarginText}`, 'toggle_fill_margin'),
-      ],
-      [
-        Markup.button.callback(`🎯 Тип открытия: ${typeOpenPositionText}`, 'edit_type_open_position'),
-      ],
-      [
-        Markup.button.callback('📋 Управление списками', 'manage_lists'),
-      ],
-      [Markup.button.callback('👤 Мой профиль', 'view_profile')],
-      [Markup.button.callback('🏠 Главное меню', 'main_menu')],
-    ]);
+  [
+    Markup.button.callback('⚡ Плечо', 'edit_leverage'),
+    Markup.button.callback('💰 Размер позиции', 'edit_value_in_position'),
+  ],
+  [
+    Markup.button.callback('📊 Мин/Макс спред', 'edit_spreads'),
+    Markup.button.callback('📊 Объемы', 'edit_volumes'),
+  ],
+  [
+    Markup.button.callback('🏢 MCAP', 'edit_mcap'),
+    Markup.button.callback('💧 Ликвидность', 'edit_liquidity'),
+  ],
+  [
+    Markup.button.callback('🔄 Макс. кол-во позиций', 'edit_max_count_positions'),
+    Markup.button.callback('🔄 Процент проскальзывания', 'edit_max_diff'),
+  ],
+  [
+    Markup.button.callback('🔄 Стоп-лосс', 'edit_stop_loss'),
+    Markup.button.callback('🔄 Тейк профит от DEX цены', 'edit_take_profit'),
+  ],
+  [
+    Markup.button.callback('🔄 Прокси', 'edit_proxy'),
+  ],
+  [
+    Markup.button.callback(`💰 Доливка маржи: ${fillMarginText}`, 'toggle_fill_margin'),
+  ],
+  [
+    Markup.button.callback(`🎯 Тип открытия: ${typeOpenPositionText}`, 'edit_type_open_position'),
+  ],
+  [
+    Markup.button.callback(`✅ Белый список: ${whitelistUsageText}`, 'toggle_whitelist_usage'),
+  ],
+  [
+    Markup.button.callback('📋 Управление списками', 'manage_lists'),
+  ],
+  [Markup.button.callback('👤 Мой профиль', 'view_profile')],
+  [Markup.button.callback('🏠 Главное меню', 'main_menu')],
+]);
+
 
     const baseMessage = '⚙️ *Редактирование настроек*\n\nВыберите параметр для изменения:';
     const message = statusMessage ? `${statusMessage}\n\n${baseMessage}` : baseMessage;
@@ -813,6 +963,30 @@ ${listIcon} *Добавление символа в ${listName}*
       await ctx.answerCbQuery();
     }
   }
+async handleToggleWhitelistUsage(ctx: MyContext) {
+  const tgId = ctx.from?.id.toString();
+  if (!tgId) {
+    await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+    return;
+  }
+
+  try {
+    const user = await this.usersService.findByTgId(tgId);
+
+    const newValue = !user.whitelist_enabled;
+
+    await this.usersService.update(user.id, { whitelist_enabled: newValue });
+
+    const statusText = newValue ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
+    await ctx.answerCbQuery?.(`✅ Белый список: ${statusText}`);
+
+    // Обновляем экран настроек
+    await this.handleEditProfile(ctx);
+  } catch (error) {
+    this.logger.error('Error toggling whitelist usage:', error);
+    await ctx.answerCbQuery?.('❌ Ошибка при изменении настройки');
+  }
+}
 
   async handleEditVolumes(ctx: MyContext) {
     const message = '📊 *Редактирование объемов*\n\nВыберите параметр для изменения:';
@@ -962,12 +1136,181 @@ private async showError(ctx: MyContext, message: string) {
   }
 
 async handleTextInput(ctx: MyContext) {
+    // Обработка добавления в списки
+
+    
+  
+
+
+
   if (!('text' in ctx.message)) {
     return;
   }
 
   const messageText = ctx.message.text;
 
+    // Импорт белого списка из JSON
+  if (ctx.session.action === 'import_whitelist_json') {
+    try {
+      const tgId = ctx.from?.id.toString();
+      if (!tgId) {
+        await this.renderUiMessage(ctx, '❌ Не удалось определить ваш Telegram ID');
+        return;
+      }
+
+      const user = await this.usersService.findByTgId(tgId);
+
+      let parsed: any;
+      try {
+        parsed = JSON.parse(messageText);
+      } catch (e) {
+        throw new Error('Не удалось разобрать JSON. Проверьте формат.');
+      }
+
+      if (!Array.isArray(parsed)) {
+        throw new Error('Ожидается JSON-массив объектов, например: [ { "symbol": "BTC", ... } ]');
+      }
+
+      const defaultMinSpread = user.min_spread;
+      const defaultSizeInPos = user.value_in_position;
+
+      let created = 0;
+      let updated = 0;
+
+      for (const rawItem of parsed) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        if (!rawItem.symbol) continue;
+
+        const symbol = String(rawItem.symbol).toUpperCase().trim();
+        if (!symbol) continue;
+
+        // min_spread и size_in_pos — Int в твоей схеме, аккуратно приводим
+        let min_spread = defaultMinSpread;
+        if (rawItem.min_spread !== undefined) {
+          const n = Number(rawItem.min_spread);
+          if (!Number.isFinite(n) || n < 0) {
+            throw new Error(`Некорректный min_spread для ${symbol}`);
+          }
+          min_spread = Math.round(n);
+        }
+
+        let size_in_pos = defaultSizeInPos;
+        if (rawItem.size_in_pos !== undefined) {
+          const n = Number(rawItem.size_in_pos);
+          if (!Number.isFinite(n) || n <= 0) {
+            throw new Error(`Некорректный size_in_pos для ${symbol}`);
+          }
+          size_in_pos = Math.round(n);
+        }
+
+        // upsert по (userId, symbol)
+        const existing = await this.prisma.whitelist.findFirst({
+          where: { userId: user.id, symbol },
+        });
+
+        if (existing) {
+          await this.prisma.whitelist.update({
+            where: { id: existing.id },
+            data: { min_spread, size_in_pos },
+          });
+          updated++;
+        } else {
+          await this.prisma.whitelist.create({
+            data: {
+              userId: user.id,
+              symbol,
+              min_spread,
+              size_in_pos,
+            },
+          });
+          created++;
+        }
+      }
+
+      ctx.session.action = undefined;
+      ctx.session.listType = undefined;
+
+      ctx.session.tempData = {
+        statusMessage: `✅ Импорт завершён.\nСоздано: ${created}\nОбновлено: ${updated}`,
+      };
+
+      await this.handleManageLists(ctx);
+    } catch (error) {
+      this.logger.error('Error importing whitelist JSON:', error);
+
+      const msg = `❌ Ошибка при импорте: ${
+        error instanceof Error ? error.message : 'проверьте JSON и попробуйте снова.'
+      }`;
+
+      const buttons = Markup.inlineKeyboard([
+        [Markup.button.callback('❌ Отмена', 'whitelist_menu')],
+      ]);
+
+      await this.renderUiMessage(ctx, msg, { ...buttons });
+    }
+
+    return;
+  }
+
+
+
+  if (ctx.session.action === 'editing_whitelist_bulk') {
+    try {
+      const tgId = ctx.from?.id.toString();
+      if (!tgId) {
+        await this.renderUiMessage(ctx, '❌ Не удалось определить ваш Telegram ID');
+        return;
+      }
+
+      const user = await this.usersService.findByTgId(tgId);
+
+      const parts = messageText.trim().split(/\s+/);
+      if (parts.length < 2) {
+        throw new Error('Нужно ввести два числа: МИН_СПРЕД и РАЗМЕР_ПОЗИЦИИ, например: 4 50');
+      }
+
+      const newMinSpread = this.parseFloat(parts[0]);      // % (может быть 0.5, 4 и т.п.)
+      const newSizeInPos = this.parseNumber(parts[1], 1);  // $ (минимум 1)
+
+      const result = await this.prisma.whitelist.updateMany({
+        where: { userId: user.id },
+        data: {
+          min_spread: newMinSpread,
+          size_in_pos: newSizeInPos,
+        },
+      });
+
+      ctx.session.action = undefined;
+      ctx.session.listType = undefined;
+
+      const updatedCount = result?.count ?? 0;
+
+      ctx.session.tempData = {
+        statusMessage: `✅ Массовое обновление выполнено.\nОбновлено записей: ${updatedCount}.\n\nНовые значения:\n• Мин. спред: ${newMinSpread}%\n• Размер позиции: $${newSizeInPos}`,
+      };
+
+      await this.handleManageLists(ctx);
+    } catch (error) {
+      this.logger.error('Error bulk editing whitelist:', error);
+
+      const errorText = `❌ Ошибка: ${
+        error instanceof Error ? error.message : 'проверьте введенные данные и попробуйте снова.'
+      }\n\nВведите два значения через пробел, например: \`4 50\``;
+
+      const buttons = Markup.inlineKeyboard([
+        [Markup.button.callback('❌ Отмена', 'whitelist_menu')]
+      ]);
+
+      await this.renderUiMessage(ctx, errorText, { ...buttons });
+    }
+
+    return;
+  }
+
+  if (ctx.session.action?.startsWith('adding_')) {
+    await this.handleAddSymbolInput(ctx, messageText);
+    return;
+  }
   // Удаляем сообщение пользователя
   try {
     await ctx.deleteMessage(ctx.message.message_id);
