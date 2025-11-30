@@ -38,7 +38,7 @@ export class ReportsService {
       const minute = now.getMinutes();
 
       // Еженедельный отчет (воскресенье 19:00)
-      if (day === 0 && hour === 21 && minute === 36) {
+      if (day === 0 && hour === 21 && minute === 39) {
         try {
           this.isProcessing = true;
           await this.handlePositionTracking();
@@ -62,7 +62,7 @@ export class ReportsService {
           this.isProcessing = false;
         }
       }
-    }, 40_000); 
+    }, 10000); 
 
     this.scheduler.addInterval('weekly-report-check', interval);
     this.logger.log('✅ weekly-report-check запущен (проверка каждые 5 секунд)');
