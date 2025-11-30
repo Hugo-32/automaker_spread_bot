@@ -38,7 +38,7 @@ export class ReportsService {
       const minute = now.getMinutes();
 
       // Еженедельный отчет (воскресенье 19:00)
-      if (day === 0 && hour === 21 && minute === 31) {
+      if (day === 0 && hour === 21 && minute === 36) {
         try {
           this.isProcessing = true;
           await this.handlePositionTracking();
@@ -51,7 +51,7 @@ export class ReportsService {
       }
 
       // Ежедневный отчет (19:00)
-      if (hour === 21  && minute === 0) {
+      if (hour === 22  && minute === 2) {
         this.logger.log('📊 Запуск ежедневного отчёта!');
         try {
           this.isProcessing = true;
