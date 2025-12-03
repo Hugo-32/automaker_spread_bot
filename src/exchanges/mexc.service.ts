@@ -2,12 +2,13 @@ import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
 import { createHmac } from 'crypto';
 import { networkMapping } from '../market-data/constants';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import * as md5 from 'md5';
 import { firstValueFrom } from 'rxjs';
 import { getRandomHeaders } from '../mexc-api/user-emulation';
+import { MexcWebSocketService } from './mexc-websocket.service';
 
 const exceptions = {
   arc: 'ARCSOL',
@@ -37,126 +38,269 @@ const obj_template = {
 };
 
 @Injectable()
-export class MexcService {
+export class MexcService implements OnModuleInit, OnModuleDestroy {
   private readonly apiKey: string;
   private readonly logger = new Logger(MexcService.name);
   private readonly apiSecret: string;
-  private readonly futuresConfigUrl =
-    'https://api.mexc.com/api/v3/capital/config/getall';
-  private readonly futuresUrl =
-    'https://contract.mexc.com/api/v1/contract/ticker';
+  private readonly futuresConfigUrl = 'https://api.mexc.com/api/v3/capital/config/getall';
+  private readonly futuresUrl = 'https://contract.mexc.com/api/v1/contract/ticker';
   private readonly recvWindow = Number(5000);
 
-  constructor(private configService: ConfigService,private readonly httpService: HttpService) {
+  // Система кэширования
+  private tickersCache: Record<string, { price: number; ts: number }> = {};
+  private configCache: any = null;
+  private lastUpdateTime = 0;
+  private isUpdating = false;
+  private updatePromise: Promise<void> | null = null;
+  
+  // Настройки кэширования
+  private readonly CACHE_TTL = 60000; // 60 секунд
+  private readonly CACHE_RETRY_DELAY = 10000; // 10 секунд при ошибке
+
+  constructor(
+    private configService: ConfigService,
+    private readonly httpService: HttpService,
+    private readonly mexcWebSocketService: MexcWebSocketService
+  ) {
     this.apiKey = this.configService.get<string>('MEXC_API_KEY') ?? '';
     this.apiSecret = this.configService.get<string>('MEXC_SECRET_KEY') ?? '';
   }
 
-  private buildQuery(params: Record<string, string | number | boolean>) {
-    const entries = Object.entries(params).sort(([a], [b]) =>
-      a.localeCompare(b),
-    );
-    return entries
-      .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
-      .join('&');
+  // ============ LIFECYCLE METHODS ============
+
+  async onModuleInit() {
+    try {
+      // Начальная загрузка кэша
+      await this.updateCache(true);
+    } catch (error) {
+      this.logger.error('Ошибка инициализации MexcService:', error);
+    }
   }
 
-  private sign(totalParams: string) {
-    return createHmac('sha256', this.apiSecret)
-      .update(totalParams)
-      .digest('hex');
+  async onModuleDestroy() {
+    this.logger.log('MexcService завершает работу...');
   }
 
-  async getAllTickers(): Promise<
-    Record<string, { price: number; ts: number }>
-  > {
+  // ============ CORE CACHING SYSTEM ============
+
+  private async ensureCacheFresh(): Promise<void> {
     const now = Date.now();
-    const { data } = await axios.get(this.futuresUrl, { timeout: 5000 });
-
-    //console.log('getAllTickers', data);
-
-    const arr = Array.isArray(data?.data) ? data.data : [];
-    const out: Record<string, { price: number; ts: number }> = {};
-    for (const it of arr) {
-      if (!/_USDT$/i.test(it.symbol)) continue;
-      const base = it.symbol.replace('_USDT', '');
-      out[base] = {
-        price: Number(it.lastPrice),
-        ts: Number(it.timestamp ?? now),
-      };
+    const cacheAge = now - this.lastUpdateTime;
+    
+    // Если кэш свежий - ничего не делаем
+    if (cacheAge < this.CACHE_TTL) {
+      return;
     }
-    return out;
+    
+    // Если уже идет обновление - ждем его
+    if (this.isUpdating && this.updatePromise) {
+      await this.updatePromise;
+      return;
+    }
+    
+    // Если была ошибка, добавляем задержку перед повторной попыткой
+    if (cacheAge < this.CACHE_TTL + this.CACHE_RETRY_DELAY) {
+      return;
+    }
+    
+    // Запускаем обновление кэша
+    this.isUpdating = true;
+    this.updatePromise = this.updateCache(false)
+      .finally(() => {
+        this.isUpdating = false;
+        this.updatePromise = null;
+      });
+    
+    await this.updatePromise;
   }
 
-  async getAllConfig(): Promise<any> {
+  private async updateCache(isInitial: boolean = false): Promise<void> {
+    try {
+      // Параллельно загружаем тикеры и конфигурацию
+      const [tickers, config] = await Promise.all([
+        this.fetchTickersFromApi(),
+        this.fetchConfigFromApi(),
+      ]);
+      
+      // Обновляем кэш
+      this.tickersCache = tickers;
+      this.configCache = config;
+      this.lastUpdateTime = Date.now();
+      
+    } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      
+      if (isInitial) {
+        this.logger.error(`Ошибка начальной загрузки кэша: ${errorMsg}`);
+      }
+      
+      // При ошибке увеличиваем время до следующего обновления
+      this.lastUpdateTime = Date.now() - this.CACHE_TTL + this.CACHE_RETRY_DELAY;
+      
+      if (isInitial && Object.keys(this.tickersCache).length === 0) {
+        throw new Error(`Не удалось загрузить начальный кэш: ${errorMsg}`);
+      }
+    }
+  }
+
+  private async fetchTickersFromApi(): Promise<Record<string, { price: number; ts: number }>> {
+    try {
+      const now = Date.now();
+      const { data } = await axios.get(this.futuresUrl, { 
+        timeout: 8000,
+        validateStatus: (status) => status >= 200 && status < 500
+      });
+
+      if (!data || data.code !== 200) {
+        throw new Error(`Некорректный ответ API`);
+      }
+
+      const arr = Array.isArray(data?.data) ? data.data : [];
+      const out: Record<string, { price: number; ts: number }> = {};
+      
+      for (const it of arr) {
+        if (!it?.symbol || !/_USDT$/i.test(it.symbol)) continue;
+        
+        const base = it.symbol.replace(/_USDT$/i, '');
+        const price = Number(it.lastPrice);
+        const timestamp = Number(it.timestamp ?? now);
+        
+        if (!isNaN(price) && !isNaN(timestamp)) {
+          out[base] = {
+            price,
+            ts: timestamp,
+          };
+        }
+      }
+      
+      return out;
+      
+    } catch (error) {
+      this.logger.error('Ошибка загрузки тикеров из API');
+      throw error;
+    }
+  }
+
+  private async fetchConfigFromApi(): Promise<any> {
     if (!this.apiKey || !this.apiSecret) {
-      throw new Error('MEXC_API_KEY/MEXC_API_SECRET not set');
+      throw new Error('MEXC_API_KEY или MEXC_SECRET_KEY не настроены');
     }
-    const params = { timestamp: Date.now(), recvWindow: this.recvWindow };
-    const qs = this.buildQuery(params);
-    const signature = this.sign(qs);
-    const url = `${this.futuresConfigUrl}?${qs}&signature=${signature}`;
+    
+    try {
+      const params = { 
+        timestamp: Date.now(), 
+        recvWindow: this.recvWindow 
+      };
+      
+      const qs = this.buildQuery(params);
+      const signature = this.sign(qs);
+      const url = `${this.futuresConfigUrl}?${qs}&signature=${signature}`;
 
-    const { data } = await axios.get(url, {
-      headers: { 'X-MEXC-APIKEY': this.apiKey },
-      timeout: 5000,
-      validateStatus: () => true,
-    });
+      const { data } = await axios.get(url, {
+        headers: { 'X-MEXC-APIKEY': this.apiKey },
+        timeout: 8000,
+        validateStatus: (status) => status >= 200 && status < 500,
+      });
 
-    //console.log('getAllConfig', data);
+      if (data?.code && data.code !== 200) {
+        throw new Error(`API Error: ${data.msg || data.message}`);
+      }
 
-    return data;
+      return data;
+      
+    } catch (error) {
+      this.logger.error('Ошибка загрузки конфигурации из API');
+      throw error;
+    }
   }
+
+  // ============ PUBLIC API METHODS ============
 
   async getConfigFilteredByFutures(): Promise<any[]> {
-    const [tickers, config] = await Promise.all([
-      this.getAllTickers(),
-      this.getAllConfig(),
-    ]);
-
-    const byBase = new Map(
-      Object.entries(tickers).map(([base, v]) => [base.toUpperCase(), v]),
-    );
+    // Гарантируем свежесть кэша
+    await this.ensureCacheFresh().catch(error => {
+      // Тихий fail - используем существующие данные
+    });
 
     const targetNetworks = new Set(networkMapping.keys());
-
-    const arr = Array.isArray(config) ? config : [];
+    const arr = Array.isArray(this.configCache) ? this.configCache : [];
 
     const result = arr
       .map((item: any) => {
         const coin = String(item?.coin ?? '').toUpperCase();
-        const t = byBase.get(coin);
-        if (!t) return null;
+        
+        // Пропускаем если нет тикера в кэше
+        const cachedTicker = this.tickersCache[coin];
+        if (!cachedTicker) {
+          return null;
+        }
 
-        const networks = Array.isArray(item?.networkList)
-          ? item.networkList
-          : [];
+        // Фильтрация сетей
+        const networks = Array.isArray(item?.networkList) ? item.networkList : [];
+        const filteredNetworks = networks.filter((n: any) => {
+          const hasContract = typeof n?.contract === 'string' && n.contract.trim() !== '';
+          const key = String(n?.netWork ?? n?.network ?? '').toLowerCase();
+          return hasContract && targetNetworks.has(key);
+        });
+    
+        if (filteredNetworks.length === 0) {
+          return null;
+        }
 
-          const filteredNetworks = networks.filter((n: any) => {
-            const hasContract =
-              typeof n?.contract === 'string' && n.contract.trim() !== '';
-            const key = String(n?.netWork ?? n?.network ?? '').toLowerCase();
-            const isTargetNetwork = targetNetworks.has(key);
-            return hasContract && isTargetNetwork;
-          });
-      
-          if (filteredNetworks.length === 0) return null;
-      
-          return {
-            ...item,
-            networkList: filteredNetworks,
-            futurePrice: t.price,
-            ts: t.ts,
-          };
+        // Получаем цену с приоритетом WebSocket
+        const wsPrice = this.mexcWebSocketService.getPrice(coin);
+        const futurePrice = wsPrice ?? cachedTicker.price;
+    
+        return {
+          ...item,
+          networkList: filteredNetworks,
+          futurePrice,
+          ts: cachedTicker.ts,
+        };
       })
       .filter(Boolean) as any[];
 
     return result;
   }
 
+  async getFuturePrice(symbol: string): Promise<number | null> {
+    const upperSymbol = symbol.toUpperCase();
+    
+    // 1. Приоритет: WebSocket (реальное время)
+    const wsPrice = this.mexcWebSocketService.getPrice(upperSymbol);
+    if (wsPrice !== undefined) {
+      return wsPrice;
+    }
+    
+    // 2. Резерв: кэш REST API
+    try {
+      await this.ensureCacheFresh();
+      const cachedPrice = this.tickersCache[upperSymbol]?.price;
+      if (cachedPrice !== undefined) {
+        return cachedPrice;
+      }
+    } catch (error) {
+      // Тихий fail
+    }
+    
+    // 3. Не найдено
+    return null;
+  }
+
+  async getAllTickers(): Promise<Record<string, { price: number; ts: number }>> {
+    await this.ensureCacheFresh();
+    return { ...this.tickersCache };
+  }
+
+  async getAllConfig(): Promise<any> {
+    await this.ensureCacheFresh();
+    return this.configCache;
+  }
+
+  // ============ UTILITY METHODS ============
+
   groupByNetworks(mexcResult: any[]): Record<string, any[]> {
     const result: Record<string, any[]> = {};
-    let pushed = 0;
 
     for (const coin of mexcResult) {
       if (!Array.isArray(coin?.networkList)) continue;
@@ -182,408 +326,349 @@ export class MexcService {
           withdrawMin: network.withdrawMin,
           withdrawMax: network.withdrawMax,
         });
-        pushed++;
       }
     }
 
-    //console.log('groupByNetworks', { networks: Object.keys(result), items: pushed });
     return result;
   }
 
+  // ============ SIGNATURE & QUERY BUILDING ============
+
+  private buildQuery(params: Record<string, string | number | boolean>): string {
+    const entries = Object.entries(params).sort(([a], [b]) => a.localeCompare(b));
+    return entries
+      .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
+      .join('&');
+  }
+
+  private sign(totalParams: string): string {
+    return createHmac('sha256', this.apiSecret)
+      .update(totalParams)
+      .digest('hex');
+  }
+
+  // ============ TRADING METHODS ============
 
   private mexc_crypto(key: string, obj: any) {
-      const date_now = String(Date.now());
-      const g = md5(key + date_now).substring(7);
-      const s = JSON.stringify(obj);
-      const sign = md5(date_now + s + g);
-      return { time: date_now, sign };
-    }
-  
-    private createProxyAgent(proxyConfig: string) {
-      if (!proxyConfig) {
-        throw new Error('Прокси не настроен');
-      }
-      const proxyUrl = `http://${proxyConfig}`;
-      return new HttpsProxyAgent(proxyUrl);
-    }
-  
-    async getInfoUser(web_key: string, proxyConfig: string) {
-      try {
-        const agent = this.createProxyAgent(proxyConfig);
+    const date_now = String(Date.now());
+    const g = md5(key + date_now).substring(7);
+    const s = JSON.stringify(obj);
+    const sign = md5(date_now + s + g);
+    return { time: date_now, sign };
+  }
 
-        const sign = this.mexc_crypto(web_key, obj_template);
+  private createProxyAgent(proxyConfig: string) {
+    if (!proxyConfig) {
+      throw new Error('Прокси не настроен');
+    }
+    const proxyUrl = `http://${proxyConfig}`;
+    return new HttpsProxyAgent(proxyUrl);
+  }
 
-        const headers = getRandomHeaders(web_key, sign);
+  async getInfoUser(web_key: string, proxyConfig: string) {
+    try {
+      const agent = this.createProxyAgent(proxyConfig);
+      const sign = this.mexc_crypto(web_key, obj_template);
+      const headers = getRandomHeaders(web_key, sign);
 
-        const response = await firstValueFrom(
-          this.httpService.get(
-            'https://futures.mexc.com/api/v1/private/account/asset/USDT',
-            {
-              headers: headers,
-              httpsAgent: agent,
-              timeout: 5000,
-            },
-          ),
-        );
-  
-        this.logger.log('Данные получены InfoUser');
-        return response.data;
-      } catch (error) {
-        this.logger.error('Ошибка при запросе getInfoUser:', error.message);
-        throw error;
-      }
-    }
-  
-    async submitBatchOrders(orders: any[], webKey: string, proxyConfig: string) {
-      try {
-        this.logger.log('Отправка батч-ордеров:', orders.length);
-  
-        const agent = this.createProxyAgent(proxyConfig);
-        const sign = this.mexc_crypto(webKey, orders);
-  
-        const response = await firstValueFrom(
-          this.httpService.post(
-            'https://futures.mexc.com/api/v1/private/order/submit_batch',
-            orders,
-            {
-              headers: getRandomHeaders(webKey, sign),
-              httpsAgent: agent,
-              timeout: 5000,
-            },
-          ),
-        );
-  
-        this.logger.log('Ответ от /submit_batch получен');
-        return response.data;
-      } catch (error) {
-        this.logger.error('Ошибка при отправке батч-ордеров:', error.message);
-        throw error;
-      }
-    }
-  
-    async getRiskLimits(web_key: string, proxyConfig: string, symbol: string) {
-      try {
-        const agent = this.createProxyAgent(proxyConfig);
-        const sign = this.mexc_crypto(web_key, obj_template);
-  
-        const response = await firstValueFrom(
-          this.httpService.get(
-            'https://futures.mexc.com/api/v1/private/account/risk_limit',
-            {
-              headers: getRandomHeaders(web_key, sign),
-              httpsAgent: agent,
-              params: { symbol },
-              timeout: 5000,
-            },
-          ),
-        );
-  
-        this.logger.log(`Risk limits для ${symbol} получены`);
-        return response.data.data[symbol] ?? response.data.data[symbol.toUpperCase()];
-      } catch (error) {
-        this.logger.error('Ошибка при запросе risk limits:', error.message);
-        throw error;
-      }
-    }
-  
-    async getPrice(web_key: string, proxyConfig: string, symbol: string) {
-      try {
-        const agent = this.createProxyAgent(proxyConfig);
-        const sign = this.mexc_crypto(web_key, obj_template);
-  
-        const response = await firstValueFrom(
-          this.httpService.get(
-            `https://futures.mexc.com/api/v1/contract/index_price/${symbol}`,
-            {
-              headers: getRandomHeaders(web_key, sign),
-              httpsAgent: agent,
-              timeout: 5000,
-            },
-          ),
-        );
-  
-        this.logger.log(`Цена для ${symbol} получена`);
-        return response.data;
-      } catch (error) {
-        this.logger.error('Ошибка при получении цены:', error.message);
-        throw error;
-      }
-    }
-  
-    async getDetail(web_key: string, proxyConfig: string, symbol: string) {
-      try {
-        const agent = this.createProxyAgent(proxyConfig);
-        const sign = this.mexc_crypto(web_key, obj_template);
-  
-        const response = await firstValueFrom(
-          this.httpService.get(
-            'https://futures.mexc.com/api/v1/contract/detailV2?client=web',
-            {
-              headers: getRandomHeaders(web_key, sign),
-              httpsAgent: agent,
-              params: { symbol },
-              timeout: 5000,
-            },
-          ),
-        );
-  
-        this.logger.log(`Детали для ${symbol} получены`);
-        return response.data;
-      } catch (error) {
-        this.logger.error('Ошибка при получении деталей:', error.message);
-        throw error;
-      }
-    }
+      const response = await firstValueFrom(
+        this.httpService.get(
+          'https://futures.mexc.com/api/v1/private/account/asset/USDT',
+          {
+            headers: headers,
+            httpsAgent: agent,
+            timeout: 5000,
+          },
+        ),
+      );
 
-
-    async modifyStopLoss(obj: any, web_key: string, proxyConfig: string) {
-      try {
-        this.logger.log(
-          `Открытие позиции: ${obj.side === 1 ? 'BUY' : 'SELL'} ${obj.symbol}`,
-        );
-  
-        const agent = this.createProxyAgent(proxyConfig);
-        const sign = this.mexc_crypto(web_key, obj);
-  
-        const response = await firstValueFrom(
-          this.httpService.post(
-            'https://futures.mexc.com/api/v1/private/stoporder/place/v2',
-            obj,
-            {
-              headers: getRandomHeaders(web_key, sign),
-              httpsAgent: agent,
-              timeout: 5000,
-            },
-          ),
-        );
-  
-        this.logger.log('Позиция успешно открыта');
-        return response.data;
-      } catch (error) {
-        this.logger.error('Ошибка при открытии позиции:', error.message);
-        throw error;
-      }
+      return response.data;
+    } catch (error) {
+      this.logger.error('Ошибка при запросе getInfoUser:', error.message);
+      throw error;
     }
+  }
 
+  async submitBatchOrders(orders: any[], webKey: string, proxyConfig: string) {
+    try {
+      const agent = this.createProxyAgent(proxyConfig);
+      const sign = this.mexc_crypto(webKey, orders);
 
-  
-    async openPosition(obj: any, web_key: string, proxyConfig: string) {
-      try {
-        this.logger.log(
-          `Открытие позиции: ${obj.side === 1 ? 'BUY' : 'SELL'} ${obj.symbol}`,
-        );
-  
-        const agent = this.createProxyAgent(proxyConfig);
-        const sign = this.mexc_crypto(web_key, obj);
-  
-        const response = await firstValueFrom(
-          this.httpService.post(
-            'https://futures.mexc.com/api/v1/private/order/submit',
-            obj,
-            {
-              headers: getRandomHeaders(web_key, sign),
-              httpsAgent: agent,
-              timeout: 5000,
-            },
-          ),
-        );
-  
-        this.logger.log('Позиция успешно открыта');
-        return response.data;
-      } catch (error) {
-        this.logger.error('Ошибка при открытии позиции:', error.message);
-        throw error;
-      }
+      const response = await firstValueFrom(
+        this.httpService.post(
+          'https://futures.mexc.com/api/v1/private/order/submit_batch',
+          orders,
+          {
+            headers: getRandomHeaders(webKey, sign),
+            httpsAgent: agent,
+            timeout: 5000,
+          },
+        ),
+      );
+
+      return response.data;
+    } catch (error) {
+      this.logger.error('Ошибка при отправке батч-ордеров:', error.message);
+      throw error;
     }
-  
-    async getOpenPositions(web_key: string, proxyConfig: string, symbol?: string) {
-      try {
-        const agent = this.createProxyAgent(proxyConfig);
-        const sign = this.mexc_crypto(web_key, { symbol });
-  
-        const response = await firstValueFrom(
-          this.httpService.get(
-            'https://futures.mexc.com/api/v1/private/position/open_positions',
-            {
-              headers: getRandomHeaders(web_key, sign),
-              httpsAgent: agent,
-              params: symbol ? { symbol } : {},
-              timeout: 5000,
-            },
-          ),
-        );
-  
-        this.logger.log('Открытые позиции получены');
-        return response.data;
-      } catch (error) {
-        this.logger.error('Ошибка при получении позиций:', error.message);
-        throw error;
-      }
-    }
+  }
 
-    async getOpenOrders(web_key: string, proxyConfig: string, symbol: string) {
-      try {
-        if (!proxyConfig) {
-          console.error('Прокси не найден. Запрос отменён.')
-          return null
-        }
-    
-        console.log('Используем прокси:', proxyConfig)
-    
-        const proxyUrl = `http://${proxyConfig}`
-        const agent = this.createProxyAgent(proxyConfig);
-        const sign = this.mexc_crypto(web_key, { symbol });
-    
-        let response = await axios({
-          method: 'GET',
-          url: 'https://futures.mexc.com/api/v1/private/stoporder/open_orders',
-          headers: getRandomHeaders(web_key, sign),
-          httpsAgent: agent,
-          timeout: 5000,
-        })
-    
-        if (response.data.code === 510) {
-          response = await axios({
-            method: 'GET',
-            url: 'https://futures.mexc.com/api/v1/private/position/list/history_positions',
+  async getRiskLimits(web_key: string, proxyConfig: string, symbol: string) {
+    try {
+      const agent = this.createProxyAgent(proxyConfig);
+      const sign = this.mexc_crypto(web_key, obj_template);
+
+      const response = await firstValueFrom(
+        this.httpService.get(
+          'https://futures.mexc.com/api/v1/private/account/risk_limit',
+          {
+            headers: getRandomHeaders(web_key, sign),
+            httpsAgent: agent,
+            params: { symbol },
+            timeout: 5000,
+          },
+        ),
+      );
+
+      return response.data.data[symbol] ?? response.data.data[symbol.toUpperCase()];
+    } catch (error) {
+      this.logger.error('Ошибка при запросе risk limits:', error.message);
+      throw error;
+    }
+  }
+
+  async getPrice(web_key: string, proxyConfig: string, symbol: string) {
+    try {
+      const agent = this.createProxyAgent(proxyConfig);
+      const sign = this.mexc_crypto(web_key, obj_template);
+
+      const response = await firstValueFrom(
+        this.httpService.get(
+          `https://futures.mexc.com/api/v1/contract/index_price/${symbol}`,
+          {
+            headers: getRandomHeaders(web_key, sign),
+            httpsAgent: agent,
+            timeout: 5000,
+          },
+        ),
+      );
+
+      return response.data;
+    } catch (error) {
+      this.logger.error('Ошибка при получении цены:', error.message);
+      throw error;
+    }
+  }
+
+  async getDetail(web_key: string, proxyConfig: string, symbol: string) {
+    try {
+      const agent = this.createProxyAgent(proxyConfig);
+      const sign = this.mexc_crypto(web_key, obj_template);
+
+      const response = await firstValueFrom(
+        this.httpService.get(
+          'https://futures.mexc.com/api/v1/contract/detailV2?client=web',
+          {
+            headers: getRandomHeaders(web_key, sign),
+            httpsAgent: agent,
+            params: { symbol },
+            timeout: 5000,
+          },
+        ),
+      );
+
+      return response.data;
+    } catch (error) {
+      this.logger.error('Ошибка при получении деталей:', error.message);
+      throw error;
+    }
+  }
+
+  async modifyStopLoss(obj: any, web_key: string, proxyConfig: string) {
+    try {
+      const agent = this.createProxyAgent(proxyConfig);
+      const sign = this.mexc_crypto(web_key, obj);
+
+      const response = await firstValueFrom(
+        this.httpService.post(
+          'https://futures.mexc.com/api/v1/private/stoporder/place/v2',
+          obj,
+          {
+            headers: getRandomHeaders(web_key, sign),
+            httpsAgent: agent,
+            timeout: 5000,
+          },
+        ),
+      );
+
+      return response.data;
+    } catch (error) {
+      this.logger.error('Ошибка при модификации стоп-лосса:', error.message);
+      throw error;
+    }
+  }
+
+  async openPosition(obj: any, web_key: string, proxyConfig: string) {
+    try {
+      const agent = this.createProxyAgent(proxyConfig);
+      const sign = this.mexc_crypto(web_key, obj);
+
+      const response = await firstValueFrom(
+        this.httpService.post(
+          'https://futures.mexc.com/api/v1/private/order/submit',
+          obj,
+          {
+            headers: getRandomHeaders(web_key, sign),
+            httpsAgent: agent,
+            timeout: 5000,
+          },
+        ),
+      );
+
+      return response.data;
+    } catch (error) {
+      this.logger.error('Ошибка при открытии позиции:', error.message);
+      throw error;
+    }
+  }
+
+  async getOpenPositions(web_key: string, proxyConfig: string, symbol?: string) {
+    try {
+      const agent = this.createProxyAgent(proxyConfig);
+      const sign = this.mexc_crypto(web_key, { symbol });
+
+      const response = await firstValueFrom(
+        this.httpService.get(
+          'https://futures.mexc.com/api/v1/private/position/open_positions',
+          {
             headers: getRandomHeaders(web_key, sign),
             httpsAgent: agent,
             params: symbol ? { symbol } : {},
             timeout: 5000,
-          })
-        }
-    
-        this.logger.log('Данные об ордерах:', response?.data)
-        return response?.data
-      } catch (error) {
-        this.logger.log('Ошибка при получении списка ордеров:', error.message)
-        this.logger.log(
-          'Детали ошибки:',
-          error.response ? error.response.data : 'Нет данных'
-        )
-        return null
-      }
-    }
-  
-    async placePlanOrder(planObj: any, web_key: string, proxyConfig: string) {
-      try {
-        this.logger.log('Выставление план-ордера:', planObj.symbol);
-  
-        const agent = this.createProxyAgent(proxyConfig);
-        const sign = this.mexc_crypto(web_key, planObj);
-  
-        const response = await firstValueFrom(
-          this.httpService.post(
-            'https://futures.mexc.com/api/v1/private/planorder/place',
-            planObj,
-            {
-              headers: getRandomHeaders(web_key, sign),
-              httpsAgent: agent,
-              timeout: 5000,
-            },
-          ),
-        );
-  
-        this.logger.log('План-ордер успешно выставлен');
-        return response.data;
-      } catch (error) {
-        this.logger.error('Ошибка при выставлении план-ордера:', error.message);
-        throw error;
-      }
-    }
+          },
+        ),
+      );
 
-    async getWeekPNL(pnlObj: any, web_key: string, proxyConfig: string) {
-      try {
-  
-        const agent = this.createProxyAgent(proxyConfig);
-        const sign = this.mexc_crypto(web_key, pnlObj);
-  
-        const response = await firstValueFrom(
-          this.httpService.post(
-            'https://futures.mexc.com/api/v1/private/account/asset/analysis/v3',
-            pnlObj,
-            {
-              headers: getRandomHeaders(web_key, sign),
-              httpsAgent: agent,
-              timeout: 5000,
-            },
-          ),
-        );
-  
-        this.logger.log('Успешное получение данных о пнл');
-        return response.data;
-      } catch (error) {
-        this.logger.error('Ошибка при получении данных о пнл:', error.message);
-        throw error;
-      }
+      return response.data;
+    } catch (error) {
+      this.logger.error('Ошибка при получении позиций:', error.message);
+      throw error;
     }
-  
-    async placeTrackOrder(trackObj: any, webKey: string, proxyConfig: string) {
-      try {
-        this.logger.log('Выставление трейлинг-стопа:', trackObj.symbol);
-  
-        const agent = this.createProxyAgent(proxyConfig);
-        const sign = this.mexc_crypto(webKey, trackObj);
-  
-        const response = await firstValueFrom(
-          this.httpService.post(
-            'https://futures.mexc.com/api/v1/private/trackorder/place',
-            trackObj,
-            {
-              headers: getRandomHeaders(webKey, sign),
-              httpsAgent: agent,
-              timeout: 5000,
-            },
-          ),
-        );
-  
-        this.logger.log('Трейлинг-стоп успешно выставлен');
-        return response.data;
-      } catch (error) {
-        this.logger.error('Ошибка при выставлении трейлинг-стопа:', error.message);
-        throw error;
-      }
-    }
+  }
 
-    // Добавьте этот метод в MexcService
-  async getCurrentPrice(symbol: string, proxyConfig: string): Promise<{ symbol: string; price: number }> {
-  try {
-    const agent = this.createProxyAgent(proxyConfig);
-    
-    // Используем endpoint для получения текущей цены фьючерса
-    const response = await firstValueFrom(
-      this.httpService.get(
-        `https://futures.mexc.com/api/v1/contract/detail`,
-        {
+  async getOpenOrders(web_key: string, proxyConfig: string, symbol: string) {
+    try {
+      if (!proxyConfig) {
+        return null;
+      }
+  
+      const agent = this.createProxyAgent(proxyConfig);
+      const sign = this.mexc_crypto(web_key, { symbol });
+  
+      let response = await axios({
+        method: 'GET',
+        url: 'https://futures.mexc.com/api/v1/private/stoporder/open_orders',
+        headers: getRandomHeaders(web_key, sign),
+        httpsAgent: agent,
+        timeout: 5000,
+      });
+  
+      if (response.data.code === 510) {
+        response = await axios({
+          method: 'GET',
+          url: 'https://futures.mexc.com/api/v1/private/position/list/history_positions',
+          headers: getRandomHeaders(web_key, sign),
           httpsAgent: agent,
-          params: { symbol },
+          params: symbol ? { symbol } : {},
           timeout: 5000,
-        },
-      ),
-    );
-
-    if (response.data && response.data.data) {
-      const price = Number(response.data.data.fairPrice || response.data.data.indexPrice || response.data.data.lastPrice);
-      
-      if (price && !isNaN(price)) {
-        this.logger.log(`Цена для ${symbol}: ${price}`);
-        return {
-          symbol,
-          price
-        };
+        });
       }
+  
+      return response?.data;
+    } catch (error) {
+      return null;
     }
-    
-    throw new Error(`Не удалось получить цену для ${symbol}`);
-  } catch (error) {
-    this.logger.error(`Ошибка получения цены для ${symbol}:`, error.message);
-    
-    // Резервный вариант - используем другой endpoint
+  }
+
+  async placePlanOrder(planObj: any, web_key: string, proxyConfig: string) {
     try {
       const agent = this.createProxyAgent(proxyConfig);
-      const backupResponse = await firstValueFrom(
+      const sign = this.mexc_crypto(web_key, planObj);
+
+      const response = await firstValueFrom(
+        this.httpService.post(
+          'https://futures.mexc.com/api/v1/private/planorder/place',
+          planObj,
+          {
+            headers: getRandomHeaders(web_key, sign),
+            httpsAgent: agent,
+            timeout: 5000,
+          },
+        ),
+      );
+
+      return response.data;
+    } catch (error) {
+      this.logger.error('Ошибка при выставлении план-ордера:', error.message);
+      throw error;
+    }
+  }
+
+  async getWeekPNL(pnlObj: any, web_key: string, proxyConfig: string) {
+    try {
+      const agent = this.createProxyAgent(proxyConfig);
+      const sign = this.mexc_crypto(web_key, pnlObj);
+
+      const response = await firstValueFrom(
+        this.httpService.post(
+          'https://futures.mexc.com/api/v1/private/account/asset/analysis/v3',
+          pnlObj,
+          {
+            headers: getRandomHeaders(web_key, sign),
+            httpsAgent: agent,
+            timeout: 5000,
+          },
+        ),
+      );
+
+      return response.data;
+    } catch (error) {
+      this.logger.error('Ошибка при получении данных о PnL:', error.message);
+      throw error;
+    }
+  }
+
+  async placeTrackOrder(trackObj: any, webKey: string, proxyConfig: string) {
+    try {
+      const agent = this.createProxyAgent(proxyConfig);
+      const sign = this.mexc_crypto(webKey, trackObj);
+
+      const response = await firstValueFrom(
+        this.httpService.post(
+          'https://futures.mexc.com/api/v1/private/trackorder/place',
+          trackObj,
+          {
+            headers: getRandomHeaders(webKey, sign),
+            httpsAgent: agent,
+            timeout: 5000,
+          },
+        ),
+      );
+
+      return response.data;
+    } catch (error) {
+      this.logger.error('Ошибка при выставлении трейлинг-стопа:', error.message);
+      throw error;
+    }
+  }
+
+  async getCurrentPrice(symbol: string, proxyConfig: string): Promise<{ symbol: string; price: number }> {
+    try {
+      const agent = this.createProxyAgent(proxyConfig);
+      
+      const response = await firstValueFrom(
         this.httpService.get(
-          `https://futures.mexc.com/api/v1/contract/ticker`,
+          `https://futures.mexc.com/api/v1/contract/detail`,
           {
             httpsAgent: agent,
             params: { symbol },
@@ -592,56 +677,81 @@ export class MexcService {
         ),
       );
 
-      if (backupResponse.data && backupResponse.data.data) {
-        const price = Number(backupResponse.data.data.lastPrice);
+      if (response.data && response.data.data) {
+        const price = Number(response.data.data.fairPrice || response.data.data.indexPrice || response.data.data.lastPrice);
+        
         if (price && !isNaN(price)) {
-          this.logger.log(`Цена для ${symbol} (резервный): ${price}`);
           return {
             symbol,
             price
           };
         }
       }
-    } catch (backupError) {
-      this.logger.error(`Резервный метод также не сработал для ${symbol}:`, backupError.message);
-    }
-    
-    throw new Error(`Не удалось получить цену для ${symbol} после всех попыток`);
-  }
-  }
-
-    async getHistoryPositions(web_key: string, proxyConfig: string, page_num = 1, page_size = 1000) {
+      
+      throw new Error(`Не удалось получить цену для ${symbol}`);
+    } catch (error) {
+      // Резервный вариант
       try {
         const agent = this.createProxyAgent(proxyConfig);
-        const sign = this.mexc_crypto(web_key, { page_num, page_size });
-    
-        const response = await firstValueFrom(
+        const backupResponse = await firstValueFrom(
           this.httpService.get(
-            'https://futures.mexc.com/api/v1/private/position/list/history_positions',
+            `https://futures.mexc.com/api/v1/contract/ticker`,
             {
-              headers: getRandomHeaders(web_key, sign),
               httpsAgent: agent,
-              params: { page_num, page_size },
+              params: { symbol },
               timeout: 5000,
             },
           ),
         );
-    
-        this.logger.log('История позиций получена');
-        return response.data;
-      } catch (error) {
-        this.logger.error('Ошибка при получении истории позиций:', error.message);
-        throw error;
+
+        if (backupResponse.data && backupResponse.data.data) {
+          const price = Number(backupResponse.data.data.lastPrice);
+          if (price && !isNaN(price)) {
+            return {
+              symbol,
+              price
+            };
+          }
+        }
+      } catch (backupError) {
+        // Игнорируем ошибку резервного метода
       }
+      
+      throw new Error(`Не удалось получить цену для ${symbol} после всех попыток`);
     }
-  
-    // Вспомогательные методы для работы с исключениями и коэффициентами
-    getSymbolException(symbol: string): string {
-      return exceptions[symbol] || symbol;
+  }
+
+  async getHistoryPositions(web_key: string, proxyConfig: string, page_num = 1, page_size = 1000) {
+    try {
+      const agent = this.createProxyAgent(proxyConfig);
+      const sign = this.mexc_crypto(web_key, { page_num, page_size });
+
+      const response = await firstValueFrom(
+        this.httpService.get(
+          'https://futures.mexc.com/api/v1/private/position/list/history_positions',
+          {
+            headers: getRandomHeaders(web_key, sign),
+            httpsAgent: agent,
+            params: { page_num, page_size },
+            timeout: 5000,
+          },
+        ),
+      );
+
+      return response.data;
+    } catch (error) {
+      this.logger.error('Ошибка при получении истории позиций:', error.message);
+      throw error;
     }
-  
-    getCoefficient(symbol: string): number {
-      return coefficients[symbol] || 1;
-    }
-  
+  }
+
+  // ============ HELPER METHODS ============
+
+  getSymbolException(symbol: string): string {
+    return exceptions[symbol] || symbol;
+  }
+
+  getCoefficient(symbol: string): number {
+    return coefficients[symbol] || 1;
+  }
 }
