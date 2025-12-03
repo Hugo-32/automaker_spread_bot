@@ -143,43 +143,101 @@ export class MexcService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async fetchTickersFromApi(): Promise<Record<string, { price: number; ts: number }>> {
-    try {
-      const now = Date.now();
-      const { data } = await axios.get(this.futuresUrl, { 
-        timeout: 8000,
-        validateStatus: (status) => status >= 200 && status < 500
-      });
-
-      if (!data || data.code !== 200) {
-        throw new Error(`Некорректный ответ API`);
+private async fetchTickersFromApi(): Promise<Record<string, { price: number; ts: number }>> {
+  try {
+    const now = Date.now();
+    const { data } = await axios.get(this.futuresUrl, { 
+      timeout: 8000,
+      validateStatus: (status) => {
+        // Логируем статус для отладки
+        console.log(`Tickers API статус: ${status}`);
+        return status >= 200 && status < 500;
       }
+    });
 
-      const arr = Array.isArray(data?.data) ? data.data : [];
-      const out: Record<string, { price: number; ts: number }> = {};
-      
-      for (const it of arr) {
-        if (!it?.symbol || !/_USDT$/i.test(it.symbol)) continue;
-        
-        const base = it.symbol.replace(/_USDT$/i, '');
-        const price = Number(it.lastPrice);
-        const timestamp = Number(it.timestamp ?? now);
-        
-        if (!isNaN(price) && !isNaN(timestamp)) {
-          out[base] = {
-            price,
-            ts: timestamp,
-          };
+    // ВРЕМЕННЫЙ ЛОГ ДЛЯ ДИАГНОСТИКИ
+    console.log('='.repeat(80));
+    console.log('API RESPONSE FOR TICKERS:');
+    console.log('URL:', this.futuresUrl);
+    console.log('Response keys:', Object.keys(data || {}));
+    console.log('Response code:', data?.code);
+    console.log('Response message:', data?.msg || data?.message);
+    
+    if (data?.data) {
+      console.log('data is array?', Array.isArray(data.data));
+      if (Array.isArray(data.data)) {
+        console.log('Array length:', data.data.length);
+        if (data.data.length > 0) {
+          console.log('First item:', JSON.stringify(data.data[0]));
         }
+      } else {
+        console.log('data.data type:', typeof data.data);
+        console.log('data.data:', JSON.stringify(data.data).substring(0, 500));
+      }
+    }
+    console.log('='.repeat(80));
+
+    if (!data) {
+      throw new Error('Пустой ответ от API');
+    }
+
+    // Пробуем разные форматы ответа
+    let tickersArray: any[] = [];
+    
+    if (Array.isArray(data)) {
+      tickersArray = data;
+    } else if (Array.isArray(data.data)) {
+      tickersArray = data.data;
+    } else if (data.data && typeof data.data === 'object') {
+      // Возможно, это объект с ключами
+      tickersArray = Object.values(data.data);
+    } else {
+      console.error('Неизвестный формат ответа:', typeof data, data);
+      throw new Error(`Неизвестный формат ответа API`);
+    }
+
+    const out: Record<string, { price: number; ts: number }> = {};
+    let processed = 0;
+    
+    for (const it of tickersArray) {
+      if (!it?.symbol) continue;
+      
+      // Принимаем только _USDT (как в оригинале)
+      if (!/_USDT$/i.test(it.symbol)) {
+        continue;
       }
       
-      return out;
+      const base = it.symbol.replace(/_USDT$/i, '');
+      const price = Number(it.lastPrice || it.price || it.close);
+      const timestamp = Number(it.timestamp || it.time || now);
       
-    } catch (error) {
-      this.logger.error('Ошибка загрузки тикеров из API');
-      throw error;
+      if (!isNaN(price) && !isNaN(timestamp)) {
+        out[base] = {
+          price,
+          ts: timestamp,
+        };
+        processed++;
+      }
     }
+
+    console.log(`Обработано тикеров: ${processed} из ${tickersArray.length}`);
+    
+    if (processed === 0) {
+      console.error('Все тикеры пропущены! Пример первого тикера:', tickersArray[0]);
+    }
+    
+    return out;
+    
+  } catch (error) {
+    console.error('Полная ошибка загрузки тикеров:', error);
+    if (axios.isAxiosError(error)) {
+      console.error('Axios error status:', error.response?.status);
+      console.error('Axios error data:', error.response?.data);
+      console.error('Axios error config:', error.config?.url);
+    }
+    throw error;
   }
+}
 
   private async fetchConfigFromApi(): Promise<any> {
     if (!this.apiKey || !this.apiSecret) {
