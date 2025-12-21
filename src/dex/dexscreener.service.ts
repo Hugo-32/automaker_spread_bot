@@ -7,7 +7,7 @@ import { MexcService } from '../exchanges/mexc.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { EventEmitterService } from '../event-emitter/event-emmiter.service';
 
-const exceptions = ["TRUMP","X","GAS"];
+const exceptions = ["TRUMP","X","GAS","SHELL","COS","FIS","FLUX","ARPA","PUNDIX","D","CYBER","A2Z","LA","DEGO"];
 
 interface SentSpread {
   symbol: string;
