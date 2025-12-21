@@ -197,7 +197,7 @@ export class ReportsService {
       }
       
       await this.sendMessageGetId(finalMessage, '-1003350743436');
-      await this.sendMessageGetIdForTop(top3Msg, '-1003318608594');
+      await this.sendMessageGetIdForTop(top3Msg, '3318608594');
       this.logger.log(`Проверка PNL завершена. Успешно: ${msg ? msg.split('👤').length - 1 : 0}, Проблемы: ${problemUsers ? problemUsers.split('❌').length - 1 : 0}`);
 
     } catch (error) {
