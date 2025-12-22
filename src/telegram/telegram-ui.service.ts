@@ -115,7 +115,7 @@ export class TelegramUIService implements OnModuleInit {
     
     // Обработчики ввода данных
     this.bot.on('text', this.handleTextInput.bind(this));
-    
+    this.bot.on('document', this.handleDocumentImport.bind(this));
     // Отмена действий
     this.bot.action('cancel', this.handleCancel.bind(this));
     
@@ -147,8 +147,8 @@ async handleImportWhitelistJson(ctx: MyContext) {
 \`\`\`
 
 • *symbol* — обязательное поле (строка, будет приведено к верхнему регистру)
-• *min_spread* — необязательное (если нет — берётся из ваших базовых настроек)
-• *size_in_pos* — необязательное (если нет — берётся из ваших базовых настроек)
+• *min_spread* — если не указан, берётся из БАЗОВЫХ настроек пользователя (${user.min_spread}%)
+• *size_in_pos* — если не указан, берётся из БАЗОВЫХ настроек пользователя ($${user.value_in_position})
 
 ⚠️ Для уже существующих символов в белом списке значения будут *обновлены*.
 `.trim();
@@ -161,6 +161,135 @@ async handleImportWhitelistJson(ctx: MyContext) {
   if (ctx.callbackQuery) await ctx.answerCbQuery();
 }
 
+// В методе handleTextInput исправьте блок обработки импорта:
+if (ctx.session.action === 'import_whitelist_json') {
+  try {
+    const tgId = ctx.from?.id.toString();
+    if (!tgId) {
+      await this.renderUiMessage(ctx, '❌ Не удалось определить ваш Telegram ID');
+      return;
+    }
+
+    const user = await this.usersService.findByTgId(tgId);
+
+    let parsed: any;
+    try {
+      parsed = JSON.parse(messageText);
+    } catch (e) {
+      throw new Error('Не удалось разобрать JSON. Проверьте формат.');
+    }
+
+    if (!Array.isArray(parsed)) {
+      throw new Error('Ожидается JSON-массив объектов, например: [ { "symbol": "BTC", ... } ]');
+    }
+
+    // Берем базовые значения из профиля пользователя
+    const baseMinSpread = user.min_spread; // Из стандартных настроек
+    const baseSizeInPos = user.value_in_position; // Из стандартных настроек
+
+    let created = 0;
+    let updated = 0;
+    let errors = 0;
+
+    for (const rawItem of parsed) {
+      try {
+        if (!rawItem || typeof rawItem !== 'object') {
+          errors++;
+          continue;
+        }
+        
+        if (!rawItem.symbol) {
+          errors++;
+          continue;
+        }
+
+        const symbol = String(rawItem.symbol).toUpperCase().trim();
+        if (!symbol) {
+          errors++;
+          continue;
+        }
+
+        // Используем значения из JSON если они есть, иначе берем из базовых настроек
+        // min_spread - если в JSON указан, используем его, иначе берем из user.min_spread
+        let min_spread = rawItem.min_spread !== undefined 
+          ? Number(rawItem.min_spread) 
+          : baseMinSpread;
+        
+        // Проверяем корректность min_spread
+        if (isNaN(min_spread) || min_spread < 0) {
+          min_spread = baseMinSpread; // Если некорректный, используем базовый
+        }
+
+        // size_in_pos - если в JSON указан, используем его, иначе берем из user.value_in_position
+        let size_in_pos = rawItem.size_in_pos !== undefined 
+          ? Number(rawItem.size_in_pos) 
+          : baseSizeInPos;
+        
+        // Проверяем корректность size_in_pos
+        if (isNaN(size_in_pos) || size_in_pos <= 0) {
+          size_in_pos = baseSizeInPos; // Если некорректный, используем базовый
+        }
+
+        // Ищем существующую запись
+        const existing = await this.prisma.whitelist.findFirst({
+          where: { userId: user.id, symbol },
+        });
+
+        if (existing) {
+          await this.prisma.whitelist.update({
+            where: { id: existing.id },
+            data: { 
+              min_spread: Math.round(min_spread),
+              size_in_pos: Math.round(size_in_pos)
+            },
+          });
+          updated++;
+        } else {
+          await this.prisma.whitelist.create({
+            data: {
+              userId: user.id,
+              symbol,
+              min_spread: Math.round(min_spread),
+              size_in_pos: Math.round(size_in_pos),
+            },
+          });
+          created++;
+        }
+      } catch (itemError) {
+        errors++;
+        this.logger.error(`Error processing symbol in import:`, itemError);
+      }
+    }
+
+    ctx.session.action = undefined;
+    ctx.session.listType = undefined;
+
+    let resultMessage = `✅ Импорт завершён.\nСоздано: ${created}\nОбновлено: ${updated}`;
+    if (errors > 0) {
+      resultMessage += `\nОшибок: ${errors}`;
+    }
+
+    ctx.session.tempData = {
+      statusMessage: resultMessage,
+    };
+
+    await this.handleManageLists(ctx);
+  } catch (error) {
+    this.logger.error('Error importing whitelist JSON:', error);
+
+    const msg = `❌ Ошибка при импорте: ${
+      error instanceof Error ? error.message : 'проверьте JSON и попробуйте снова.'
+    }`;
+
+    const buttons = Markup.inlineKeyboard([
+      [Markup.button.callback('❌ Отмена', 'whitelist_menu')],
+    ]);
+
+    await this.renderUiMessage(ctx, msg, { ...buttons });
+  }
+
+  return;
+}
 
 async handleExportWhitelistJson(ctx: MyContext) {
   const tgId = ctx.from?.id.toString();
@@ -189,29 +318,66 @@ async handleExportWhitelistJson(ctx: MyContext) {
       return;
     }
 
+    // Формируем данные для экспорта
     const data = items.map((it) => ({
       symbol: it.symbol,
-      min_spread: it.min_spread,
-      size_in_pos: it.size_in_pos,
-    }));
-
-    const json = JSON.stringify(data, null, 2);
-
-    const msg = [
-      '📤 *Экспорт белого списка*',
-      '',
-      'Ваш список в формате JSON (можно скопировать и сохранить):',
-      '```json',
-      json,
-      '```',
-      '',
-      'Этот JSON можно потом вставить обратно через *Импорт из JSON*.',
-    ].join('\n');
-
-    await this.renderUiMessage(ctx, msg, {
-      parse_mode: 'Markdown' as const,
-      ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Назад', 'whitelist_menu')]]),
+      ...(it.min_spread !== user.min_spread && { min_spread: it.min_spread }),
+      ...(it.size_in_pos !== user.value_in_position && { size_in_pos: it.size_in_pos }),
+    })).filter(item => {
+      // Фильтруем, чтобы оставить только объекты с отличными от базовых значениями
+      const hasMinSpread = 'min_spread' in item;
+      const hasSizeInPos = 'size_in_pos' in item;
+      return hasMinSpread || hasSizeInPos;
     });
+
+    // Если более 30 токенов - отправляем файлом
+    if (items.length > 30) {
+      // Создаем текстовый файл
+      const fileContent = data.map(item => {
+        let line = item.symbol;
+        if (item.min_spread !== undefined) line += ` min_spread:${item.min_spread}`;
+        if (item.size_in_pos !== undefined) line += ` size_in_pos:${item.size_in_pos}`;
+        return line;
+      }).join('\n');
+
+      // Создаем временный файл или отправляем как текстовый файл
+      const fileName = `whitelist_export_${new Date().toISOString().split('T')[0]}.txt`;
+      
+      // Отправляем как документ
+      await ctx.replyWithDocument({
+        source: Buffer.from(fileContent),
+        filename: fileName
+      }, {
+        caption: `📤 Экспорт белого списка (${items.length} токенов)\n\nФайл содержит данные для импорта.`,
+        ...Markup.inlineKeyboard([
+          [Markup.button.callback('🔙 Назад', 'whitelist_menu')]
+        ])
+      });
+      
+    } else {
+      // Если меньше 30 токенов - показываем JSON
+      const json = JSON.stringify(data, null, 2);
+
+      const msg = [
+        '📤 *Экспорт белого списка*',
+        '',
+        `Всего токенов: ${items.length}`,
+        '',
+        'Ваш список в формате JSON (можно скопировать и сохранить):',
+        '```json',
+        json,
+        '```',
+        '',
+        'ℹ️ В JSON включены только значения, отличные от базовых настроек.',
+        'Этот JSON можно потом вставить обратно через *Импорт из JSON*.',
+      ].join('\n');
+
+      await this.renderUiMessage(ctx, msg, {
+        parse_mode: 'Markdown' as const,
+        ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Назад', 'whitelist_menu')]]),
+      });
+    }
+    
     if (ctx.callbackQuery) await ctx.answerCbQuery();
   } catch (error) {
     this.logger.error('Error exporting whitelist JSON:', error);
@@ -220,7 +386,44 @@ async handleExportWhitelistJson(ctx: MyContext) {
     });
   }
 }
+// В setupHandlers() добавьте обработчик документов
 
+
+// Метод для обработки импорта из файла
+async handleDocumentImport(ctx: MyContext) {
+  if (!ctx.message?.document) return;
+  
+  // Проверяем, ждем ли мы импорт
+  if (ctx.session.action !== 'import_whitelist_json') return;
+
+  try {
+    const tgId = ctx.from?.id.toString();
+    if (!tgId) {
+      await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+      return;
+    }
+
+    const user = await this.usersService.findByTgId(tgId);
+    
+    // Получаем файл
+    const file = await ctx.telegram.getFile(ctx.message.document.file_id);
+    const fileUrl = `https://api.telegram.org/file/bot${this.uiBotToken}/${file.file_path}`;
+    
+    // Загружаем содержимое файла
+    const response = await fetch(fileUrl);
+    const fileContent = await response.text();
+    
+    // Устанавливаем содержимое как ввод пользователя
+    ctx.message.text = fileContent;
+    
+    // Вызываем обработчик текстового ввода
+    await this.handleTextInput(ctx);
+    
+  } catch (error) {
+    this.logger.error('Error handling document import:', error);
+    await ctx.reply('❌ Ошибка при обработке файла');
+  }
+}
 
   async handleStart(ctx: MyContext) {
     const tgId = ctx.from?.id.toString();
