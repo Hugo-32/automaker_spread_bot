@@ -5,9 +5,9 @@ import axios from 'axios';
 export class TelegramService {
   private readonly logger = new Logger(TelegramService.name);
   private readonly botToken = '8413309374:AAGWQSV27M7p1deYSpEoLIQz_KSOe0DDJaA';
-  private readonly chatId = '387687069';
+  private readonly chatId = '-1003156224934  ';
 
-  async sendMessage(message: string,chatId:string='387687069'): Promise<void> {
+  async sendMessage(message: string,chatId:string='-1003156224934  '): Promise<void> {
     await this.sendMessageGetId(message,chatId);
   }
 
@@ -34,7 +34,7 @@ export class TelegramService {
     return `https://t.me/c/${channelId}/${messageId}`;
   }
 
-  async sendMessageGetId(message: string,chatId:string='387687069'): Promise<number | null> {
+  async sendMessageGetId(message: string,chatId:string='-1003156224934  '): Promise<number | null> {
     if (!this.botToken || !chatId) {
       this.logger.warn('Telegram bot token or chat ID not configured');
       return null;

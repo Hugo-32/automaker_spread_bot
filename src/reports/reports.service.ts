@@ -160,21 +160,6 @@ export class ReportsService {
     return 'YourBotUsername'; // Замените на реальный username бота
   }
 
-  private async checkBotStatus() {
-    try {
-      const url = `https://api.telegram.org/bot${this.botToken}/getMe`;
-      const response = await axios.get(url);
-      this.logger.log(`Информация о боте: ${JSON.stringify(response.data)}`);
-    } catch (error) {
-      this.logger.error('Не удалось получить информацию о боте:', error);
-    }
-  }
-
-  private getBotUsername(): string {
-    // Извлечь username из токена или настроить вручную
-    return 'YourBotUsername'; // Замените на реальный username бота
-  }
-
   async handlePositionTrackingForAdmins(range: string) {
     this.logger.log(`Запуск проверки PNL для всех пользователей (период: ${range})`);
     
