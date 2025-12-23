@@ -82,7 +82,7 @@ export class ReportsService {
           this.isProcessing = false;
         }
       }
-    }, 10000); // Проверка каждую минуту
+    }, 40000); // Проверка каждую минуту
 
     this.scheduler.addInterval('report-check-interval', interval);
     this.logger.log('✅ Планировщик отчетов запущен');
