@@ -24,7 +24,7 @@ export class ReportsService {
   private readonly botToken = '8157144535:AAGf9kcOyDgHgjqxv8jhaCYfuQfXABRGrBs';
   private readonly botTokenTop = '8413309374:AAGWQSV27M7p1deYSpEoLIQz_KSOe0DDJaA';
   private readonly adminChatId = '-1003350743436'; // ID группы для админов
-  private readonly topChatId = '-1003350743436'; // ID группы для топ-3
+  private readonly topChatId = '-1003318608594'; // ID группы для топ-3 3318608594
   
   // Храним статистику ошибок в памяти
   private balanceErrorStats: Map<string, BalanceErrorStats> = new Map();
@@ -48,7 +48,6 @@ export class ReportsService {
         return;
       }
 
-      // Получаем московское время (UTC+3)
       const now = new Date();
       const mskTime = new Date(now.getTime() + (3 * 60 * 60 * 1000));
       const day = mskTime.getUTCDay();
@@ -58,7 +57,7 @@ export class ReportsService {
       this.logger.log(`Проверка времени: МСК=${mskTime.toISOString()}, день=${day}, час=${hour}, минута=${minute}`);
 
       // Еженедельный отчет (воскресенье 19:00 по МСК)
-      if (day === 0 && hour === 19 && minute === 0) {
+      if (day === 0 && hour === 20 && minute === 0) {
         this.logger.log('📈 Запуск ЕЖЕНЕДЕЛЬНОГО отчёта!');
         try {
           this.isProcessing = true;
@@ -72,7 +71,7 @@ export class ReportsService {
       }
 
       // Ежедневный отчет (19:00 по МСК)
-      if (hour === 19 && minute === 0) {
+      if (hour === 20 && minute === 0) {
         this.logger.log('📊 Запуск ЕЖЕДНЕВНОГО отчёта!');
         try {
           this.isProcessing = true;
@@ -83,7 +82,7 @@ export class ReportsService {
           this.isProcessing = false;
         }
       }
-    }, 60000); // Проверка каждую минуту
+    }, 10000); // Проверка каждую минуту
 
     this.scheduler.addInterval('report-check-interval', interval);
     this.logger.log('✅ Планировщик отчетов запущен');
@@ -113,7 +112,7 @@ export class ReportsService {
 
   async sendMessageToChat(message: string, chatId: string): Promise<number | null> {
     try {
-      const url = `https://api.telegram.org/bot${this.botToken}/sendMessage`;
+      const url = `https://api.telegram.org/bot${this.botTokenTop}/sendMessage`;
       const response = await axios.post(url, {
         chat_id: chatId,
         text: message,
@@ -148,7 +147,7 @@ export class ReportsService {
 
   private async checkBotStatus() {
     try {
-      const url = `https://api.telegram.org/bot${this.botToken}/getMe`;
+      const url = `https://api.telegram.org/bot${this.botTokenTop}/getMe`;
       const response = await axios.get(url);
       this.logger.log(`Информация о боте: ${JSON.stringify(response.data)}`);
     } catch (error) {
@@ -281,12 +280,10 @@ export class ReportsService {
           : '🏆 <b>ТОП-3 ЗА ДЕНЬ</b>\n\n';
         
         top3.forEach((user, index) => {
-          top3Msg += `${this.getMedal(index)} ${user.tg_id}\n`;
+          top3Msg += `${this.getMedal(index)} ???\n`;
           top3Msg += `  📈 PnL: ${user.pnl.toFixed(0)}$\n`;
-          top3Msg += `  💰 К оплате: ${user.commission.toFixed(0)}$\n\n`;
         });
         
-        // Отправляем топ в ту же или другую группу
         const topChat = this.topChatId || this.adminChatId;
         await this.sendMessageToChat(top3Msg, topChat);
       }
