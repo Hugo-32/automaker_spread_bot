@@ -6,6 +6,8 @@ import { TelegramService } from '../telegram/telegram.service';
 import { MexcService } from '../exchanges/mexc.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { EventEmitterService } from '../event-emitter/event-emmiter.service';
+import { HttpsProxyAgent } from 'https-proxy-agent';
+import pLimit from 'p-limit';
 
 const exceptions = ["TRUMP","X","GAS","SHELL","COS","FIS","FLUX","ARPA","PUNDIX","D","CYBER","A2Z","LA","DEGO"];
 
@@ -36,6 +38,26 @@ export class DexScreenerService implements OnModuleInit {
   private readonly CLEANUP_INTERVAL = 60 * 60 * 1000; // очистка каждые 60 минут
   private readonly END_SPREAD_THRESHOLD = 1.5; // значение, при котором спред сравнялся
 
+    private proxyIndex = 0;
+  private readonly DexProxies = [
+    'http://user74328:xrh7ce@213.134.20.68:5713',
+    'http://user74328:xrh7ce@194.61.234.140:3976',
+    'http://user74328:xrh7ce@176.103.82.192:5075',
+    'http://user74328:xrh7ce@194.26.193.25:3169',
+    'http://user74328:xrh7ce@46.174.199.135:1377',
+    'http://user74328:xrh7ce@89.36.140.30:7268',
+    'http://user74328:xrh7ce@45.39.104.225:2380'
+  ];
+
+  private getNextProxy(): string | null {
+    if (!this.DexProxies.length) return null;
+
+    const proxy = this.DexProxies[this.proxyIndex];
+    this.proxyIndex = (this.proxyIndex + 1) % this.DexProxies.length;
+
+    return proxy;
+  }
+
   constructor(
     private readonly telegramService: TelegramService,
     private readonly mexcService: MexcService,
@@ -51,14 +73,13 @@ export class DexScreenerService implements OnModuleInit {
     this.stopIntervalProcessing();
   }
 
-  private startIntervalProcessing() {
-    this.processSpreadCheck();
-    
-    this.intervalId = setInterval(() => {
-      this.processSpreadCheck();
-    }, 7000);
-
-    this.logger.log('Запущен интервальный мониторинг спреда (10 секунд)');
+  private async startIntervalProcessing() {
+    while (true) {
+      const start = Date.now();
+      await this.processSpreadCheck();
+      const elapsed = Date.now() - start;
+      await new Promise(res => setTimeout(res, Math.max(4000 - elapsed, 0)));
+    }
   }
 
   private startCleanupInterval() {
@@ -519,12 +540,19 @@ private shouldSendSpread(spread: Spread): boolean {
 
       const url = `${this.dexscreenerUrl}/${chainId}/${addresses}`;
 
+      const proxyUrl = this.getNextProxy();
+      const agent = proxyUrl ? new HttpsProxyAgent(proxyUrl) : undefined;
+
       const { data, status } = await axios.get(url, {
         timeout: 5000,
         validateStatus: () => true,
+        httpsAgent: agent,
       });
 
       if (status !== 200) {
+        this.logger.warn(
+          `[DexScreener] ${chainId} | status=${status} | proxy=${proxyUrl}`
+        );
         return [];
       }
 
@@ -549,31 +577,41 @@ private shouldSendSpread(spread: Spread): boolean {
 
   async getAllDexData(
     groupedByNetworks: Record<string, any[]>,
-  ): Promise<Record<string, any>> {
+  ): Promise<Record<string, any[]>> {
+
+    const result: Record<string, any[]> = {};
+
+    const networkLimit = pLimit(5); // максимум 5 сетей одновременно
+
     const networkPromises = Object.entries(groupedByNetworks).map(
-      async ([networkKey, tokens]) => {
-        const chainId = networkMapping.get(networkKey);
-        if (!chainId || tokens.length === 0) return { networkKey, data: [] };
-
-        const contracts = tokens.map((t) => t.contract).filter(Boolean);
-        
-        if (contracts.length === 0) return { networkKey, data: [] };
-
-        this.logger.log(
-          `Requesting DexScreener data for ${networkKey} (${contracts.length} contracts)`,
-        );
-
-        try {
-          const batchPromises = [];
-          for (let i = 0; i < contracts.length; i += 30) {
-            const sliceContracts = contracts.slice(i, i + 30);
-
-            if (sliceContracts.length > 0) {
-              batchPromises.push(this.getTokenDexInfo(chainId, sliceContracts));
-            }
+      ([networkKey, tokens]) =>
+        networkLimit(async () => {
+          const chainId = networkMapping.get(networkKey);
+          if (!chainId || !tokens.length) {
+            return { networkKey, data: [] };
           }
 
-          const batchResults = await Promise.all(batchPromises);
+          const contracts = tokens.map(t => t.contract).filter(Boolean);
+          if (!contracts.length) {
+            return { networkKey, data: [] };
+          }
+
+          this.logger.log(
+            `DexScreener → ${networkKey}: ${contracts.length} contracts`,
+          );
+
+          const batches: string[][] = [];
+          for (let i = 0; i < contracts.length; i += 30) {
+            batches.push(contracts.slice(i, i + 30));
+          }
+
+          const batchLimit = pLimit(5);
+
+          const batchResults = await Promise.all(
+            batches.map(batch =>
+              batchLimit(() => this.getTokenDexInfo(chainId, batch)),
+            ),
+          );
 
           const dexData = batchResults.flat();
 
@@ -584,25 +622,22 @@ private shouldSendSpread(spread: Spread): boolean {
           );
 
           this.logger.log(
-            `Found ${combinedTokens.length} tokens for ${networkKey}`,
+            `DexScreener ${networkKey}: ${combinedTokens.length} tokens`,
           );
+
           return { networkKey, data: combinedTokens };
-        } catch (error) {
-          this.logger.error(`Failed for ${networkKey}: ${error}`);
-          return { networkKey, data: [] };
-        }
-      },
+        }),
     );
 
-    let results = await Promise.all(networkPromises);
+    const networkResults = await Promise.all(networkPromises);
 
-    const resultData = Object.fromEntries(
-      results.map(({ networkKey, data }) => [networkKey, data]),
-    );
+    for (const r of networkResults) {
+      if (r) result[r.networkKey] = r.data;
+    }
 
-    await this.analyzeAndNotifySpreads(resultData);
+    await this.analyzeAndNotifySpreads(result);
 
-    return resultData;
+    return result;
   }
 
   private combineTokensWithDexData(
@@ -610,46 +645,33 @@ private shouldSendSpread(spread: Spread): boolean {
     dexData: any[],
     network: string,
   ): any[] {
+    const dexMap = new Map(
+      dexData.map(t => [t.baseToken.address.toLowerCase(), t])
+    );
+
     return mexcTokens
       .map((mexcToken) => {
-        const lc = (s: string | undefined) => (s ? s.toLowerCase() : s);
-        const dexToken = dexData.find(
-          (t: any) => lc(t?.baseToken?.address) === lc(mexcToken.contract),
-        );
-
+        const dexToken = dexMap.get(mexcToken.contract.toLowerCase());
         if (!dexToken) return null;
-
-        //console.log('MCAP123', dexToken)
 
         const spotPrice = parseFloat(dexToken.priceUsd);
         const futurePrice = parseFloat(mexcToken.futurePrice);
 
-        if (
-          !Number.isFinite(spotPrice) ||
-          spotPrice <= 0 ||
-          !Number.isFinite(futurePrice)
-        ) {
-          return null;
-        }
+        if (!Number.isFinite(spotPrice) || spotPrice <= 0 ||
+            !Number.isFinite(futurePrice)) return null;
 
-        const spread = this.calculateSpread(
-          mexcToken.futurePrice,
-          dexToken.priceUsd,
-        );
+        const spread = this.calculateSpread(mexcToken.futurePrice, dexToken.priceUsd);
 
         return {
           futurePrice: mexcToken.futurePrice,
           ts: mexcToken.ts,
-          dexId: dexToken?.dexId || null,
-          symbol:
-            mexcToken.coin ??
-            dexToken?.baseToken?.symbol ??
-            dexToken?.quoteToken?.symbol,
+          dexId: dexToken.dexId || null,
+          symbol: mexcToken.coin ?? dexToken?.baseToken?.symbol ?? dexToken?.quoteToken?.symbol,
           priceUsd: dexToken.priceUsd,
-          spotPrice: spotPrice,
+          spotPrice,
           futurePriceNum: futurePrice,
-          spread: spread,
-          network: network,
+          spread,
+          network,
           contract: mexcToken.contract,
           volume: dexToken?.volume,
           liquidity: dexToken?.liquidity?.usd,

@@ -25,6 +25,7 @@ model User {
   vol_24h             Float?
   fill_margin         Boolean   @default(false)
   whitelist_enabled   Boolean   @default(true) 
+  position_direction  Int       @default(0) // 0 = Оба, 1 = LONG, 2 = SHORT
   type_open_position  Int?
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt

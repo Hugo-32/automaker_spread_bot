@@ -80,6 +80,12 @@ export class UpdateUserDto extends PartialType(CreateUserDto) {
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(2)
+  position_direction?: number; // 0, 1 или 2
+
+  @IsOptional()
+  @IsNumber()
   @Min(1)
   @Max(10)
   max_count_positions?: number;

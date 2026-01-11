@@ -106,6 +106,10 @@ export class TelegramUIService implements OnModuleInit {
       this.bot.action('toggle_fill_margin', this.handleToggleFillMargin.bind(this));
   this.bot.action('edit_type_open_position', this.handleEditTypeOpenPosition.bind(this));
   this.bot.action(/set_type_open_position_(.+)/, this.handleSetTypeOpenPosition.bind(this));
+
+  // Направление открытия
+  this.bot.action('edit_position_direction', this.handleEditPositionDirection.bind(this));
+  this.bot.action(/set_position_direction_(\d+)/, this.handleSetPositionDirection.bind(this));
   
   // Обработчики для подменю
   this.bot.action('edit_spreads', this.handleEditSpreads.bind(this));
@@ -614,6 +618,13 @@ const whitelistStatusText = user.whitelist_enabled ? 'ВКЛ 🟢 (исполь�
     const fillMarginText = user.fill_margin ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
     const typeOpenPositionText = user.type_open_position === 1 ? 'GTC 🎯' : 'IOC ⚡';
 
+    let directionText = 'Оба ⚖️';
+    if (user.position_direction === 1) {
+      directionText = 'LONG 📈';
+    } else if (user.position_direction === 2) {
+      directionText = 'SHORT 📉';
+    }
+
     const profileText = `
 👤 *Ваш профиль AutoMaker Spread Bot*
 
@@ -639,6 +650,7 @@ const whitelistStatusText = user.whitelist_enabled ? 'ВКЛ 🟢 (исполь�
 
 *💰 Доливка маржи:* ${fillMarginText}
 *🎯 Тип открытия:* ${typeOpenPositionText}
+*📊 Направление открытия:* ${directionText}
 
 📋 *Списки:*
 🚫 *Черный список:* ${blacklistCount} символов
@@ -1031,9 +1043,15 @@ ${listIcon} *Добавление символа в ${listName}*
     const user = await this.usersService.findByTgId(tgId);
     
     // Определяем текстовые значения для новых полей
-const fillMarginText = user.fill_margin ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
-const typeOpenPositionText = user.type_open_position === 1 ? 'GTC 🎯' : 'IOC ⚡';
-const whitelistUsageText = user.whitelist_enabled ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
+    const fillMarginText = user.fill_margin ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
+    const typeOpenPositionText = user.type_open_position === 1 ? 'GTC 🎯' : 'IOC ⚡';
+    let directionText = 'Оба ⚖️';
+    if (user.position_direction === 1) {
+      directionText = 'LONG 📈';
+    } else if (user.position_direction === 2) {
+      directionText = 'SHORT 📉';
+    }
+    const whitelistUsageText = user.whitelist_enabled ? 'ВКЛ 🟢' : 'ВЫКЛ 🔴';
 
 
     const statusMessage = ctx.session.tempData?.statusMessage;
@@ -1068,6 +1086,9 @@ const whitelistUsageText = user.whitelist_enabled ? 'ВКЛ 🟢' : 'ВЫКЛ �
   ],
   [
     Markup.button.callback(`🎯 Тип открытия: ${typeOpenPositionText}`, 'edit_type_open_position'),
+  ],
+  [
+    Markup.button.callback(`📊 Направление открытия: ${directionText}`, 'edit_position_direction'),
   ],
   [
     Markup.button.callback(`✅ Белый список: ${whitelistUsageText}`, 'toggle_whitelist_usage'),
@@ -1153,6 +1174,87 @@ async handleToggleWhitelistUsage(ctx: MyContext) {
       await ctx.answerCbQuery();
     }
   }
+
+  async handleEditPositionDirection(ctx: MyContext) {
+  const message = `
+📊 *Настройка направления открытия позиций*
+
+Выберите направление открытия позиций:
+
+• *Оба ⚖️* - Бот будет открывать и LONG, и SHORT позиции
+• *LONG 📈* - Только лонг позиции
+• *SHORT 📉* - Только шорт позиции
+
+*Рекомендация:*
+• Оба - для работы в любом направлении рынка
+• LONG/SHORT - для стратегий с определенным направлением
+  `.trim();
+
+  const buttons = Markup.inlineKeyboard([
+    [Markup.button.callback('⚖️ Оба', 'set_position_direction_0')],
+    [Markup.button.callback('📈 LONG', 'set_position_direction_1')],
+    [Markup.button.callback('📉 SHORT', 'set_position_direction_2')],
+    [Markup.button.callback('❌ Отмена', 'edit_profile')]
+  ]);
+
+  if (ctx.callbackQuery) {
+    await ctx.editMessageText(message, { 
+      parse_mode: 'Markdown' as const,
+      ...buttons 
+    });
+  } else {
+    await ctx.replyWithMarkdown(message, buttons);
+  }
+}
+
+async handleSetPositionDirection(ctx: MyContext) {
+  if (!ctx.callbackQuery || !('data' in ctx.callbackQuery)) {
+    await ctx.reply('❌ Ошибка обработки запроса');
+    return;
+  }
+
+  const match = ctx.callbackQuery.data.match(/set_position_direction_(\d+)/);
+  if (!match) {
+    await ctx.reply('❌ Неизвестное действие');
+    return;
+  }
+
+  const direction = parseInt(match[1]); // 0, 1 или 2
+  const tgId = ctx.from?.id.toString();
+  
+  if (!tgId) {
+    await ctx.reply('❌ Не удалось определить ваш Telegram ID');
+    return;
+  }
+
+  try {
+    const user = await this.usersService.findByTgId(tgId);
+    
+    await this.usersService.update(user.id, { position_direction: direction });
+    
+    let directionText = '';
+    switch (direction) {
+      case 0:
+        directionText = 'Оба ⚖️';
+        break;
+      case 1:
+        directionText = 'LONG 📈';
+        break;
+      case 2:
+        directionText = 'SHORT 📉';
+        break;
+    }
+    
+    await ctx.answerCbQuery(`✅ Направление открытия установлено: ${directionText}`);
+    
+    // Возвращаемся к меню редактирования
+    await this.handleEditProfile(ctx);
+    
+  } catch (error) {
+    this.logger.error('Error setting position direction:', error);
+    await ctx.answerCbQuery('❌ Ошибка при установке направления открытия');
+  }
+}
 
 async handleEditField(ctx: MyContext) {
   if (!ctx.callbackQuery || !('data' in ctx.callbackQuery)) {

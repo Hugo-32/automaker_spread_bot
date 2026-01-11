@@ -203,6 +203,7 @@ private getSwapUrl(network: string, dexId?: string, contract?: string): string {
 private readonly allowCloseIfExchangeHasPosition = true;
 
 private async processUserSpread(user: any, originalPayload: SpreadEventPayload) {
+  this.logger.log(`🔍 Начало обработки для ${user.tg_id}: символ=${originalPayload.symbol}, направление=${originalPayload.direction}, спред=${originalPayload.spread.toFixed(2)}%`);
   const webkeyValid = await this.validateWebkey(user);
 
   if (webkeyValid === 'error') {
@@ -274,6 +275,9 @@ if (webkeyValid === 'invalid') {
     // Используем userPayload с whitelist данными
     const baseOk = await this.checkUserFilters(user, userPayload);
     if (!baseOk) return;
+
+    const directionOk = await this.checkTradeDirection(user, userPayload);
+    if (!directionOk) return;
     
     const lockKey = `open:user:${user.id}`;
     await this.lock.withLock(lockKey, async () => {
@@ -351,6 +355,29 @@ private decPending(userId: number) {
 }
 private getPending(userId: number) {
   return this.pendingOpen.get(userId) ?? 0;
+}
+
+private async checkTradeDirection(user: any, payload: SpreadEventPayload): Promise<boolean> {
+  const direction = payload.direction.toUpperCase(); 
+  
+  const positionDirection = (user as any).position_direction ?? 0;
+  
+  // 0 = Оба (разрешены все направления)
+  if (positionDirection === 0) return true;
+  
+  // 1 = LONG (только лонг позиции)
+  if (positionDirection === 1 && direction !== 'LONG') {
+    this.logger.log(`⛔️ Направление ${direction} не разрешено для ${user.tg_id} (position_direction=${positionDirection})`);
+    return false;
+  }
+  
+  // 2 = SHORT (только шорт позиции)
+  if (positionDirection === 2 && direction !== 'SHORT') {
+    this.logger.log(`⛔️ Направление ${direction} не разрешено для ${user.tg_id} (position_direction=${positionDirection})`);
+    return false;
+  }
+  
+  return true;
 }
 
 private async checkUserFilters(user: any, payload: SpreadEventPayload): Promise<boolean> {
